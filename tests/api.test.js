@@ -137,3 +137,29 @@ test("disabled paid inference is refused", async () => {
   );
   assert.equal(r.status, 403);
 });
+test("approval preserves every pending time across a fresh read", async () => {
+  const { token, rev, plan, jobs } = await (await call("demos", {})).json();
+  const { slot } = await import("../packages/contracts/index.js");
+  const job = jobs.find((j) => slot(j.preferredStart) !== plan.starts[j.id]);
+  const { code } = await (
+    await call("invites", { home: job.home, rev }, token)
+  ).json();
+  const result = await call(
+    "plans/1/decisions",
+    {
+      id: job.id,
+      rev,
+      key: "stable",
+      start: plan.starts[job.id],
+      action: "accept",
+    },
+    code,
+  );
+  assert.equal(result.status, 200);
+  const after = await (await call("state", undefined, token)).json();
+  assert.deepEqual(after.plan.starts, plan.starts);
+  assert.equal(
+    after.jobs.find((j) => j.id === job.id).lock,
+    plan.starts[job.id],
+  );
+});

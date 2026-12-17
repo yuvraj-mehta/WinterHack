@@ -50,7 +50,11 @@ test("isolated API handles outage, expiry and shared quota without external call
       },
       body: JSON.stringify(b),
     });
-  token = (await (await api("demos", {})).json()).token;
+  process.env.HOST_KEY_HASH = hash("test-host");
+  assert.equal((await api("demos", {})).status, 403);
+  assert.equal((await api("demos", { access: "wrong" })).status, 403);
+  token = (await (await api("demos", { access: "test-host" })).json()).token;
+  assert(token);
   down = true;
   const payload = { rev: 1, home: "H2", optIn: false, key: "once" };
   assert.equal((await api("consent", payload)).status, 503);

@@ -40,7 +40,23 @@ if (/^resident=[a-f0-9]{64}$/.test(fragment)) {
   window.history.replaceState(null, "", location.pathname);
 }
 const token = () => sessionStorage.resident || localStorage.wattToken;
-async function request(path, body, method = body ? "POST" : "GET", key) {
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const afterPeak = (j, plan, start) =>
+  Math.max(
+    ...plan.curves.confirmed.map((v, i) => {
+      const active = (t) => Number(i >= t && i < t + j.durationMinutes / 15);
+      return (
+        v + j.powerWatts * (active(start) - active(slot(j.preferredStart)))
+      );
+    }),
+  ) / 1000;
+async function request(
+  path,
+  body,
+  method = body ? "POST" : "GET",
+  key,
+  attempt = 0,
+) {
   const r = await fetch((import.meta.env.VITE_API || "") + "/api/v1/" + path, {
     method,
     headers: {
@@ -51,12 +67,28 @@ async function request(path, body, method = body ? "POST" : "GET", key) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(18000),
   });
+  if (r.status === 429 && path !== "revision" && attempt < 2) {
+    await pause(
+      Math.min(
+        6000,
+        Math.max(
+          Number(r.headers.get("retry-after")) * 1000 || 0,
+          750 * 2 ** attempt,
+        ),
+      ) +
+        Math.random() * 700,
+    );
+    return request(path, body, method, key, attempt + 1);
+  }
   if (!r.ok) throw Error(String(r.status));
   const data = await r.json();
   if (data.token) localStorage.wattToken = data.token;
   return data;
 }
 function App() {
+  const [conflict, flag] = useState(null),
+    [expired, expire] = useState(false),
+    [access, gate] = useState(false);
   const [link, invite] = useState(""),
     [options, compare] = useState(null),
     [s, state] = useState(null),
@@ -69,52 +101,93 @@ function App() {
     [config, change] = useState({}),
     [preview, see] = useState(null),
     [weather, report] = useState("");
-  function reload(data) {
+  function reload(data, remote = false) {
+    const keep = remote && edit && data.scenario === s?.scenario;
+    if (keep) {
+      const previous = s.jobs.find((j) => j.id === edit.id),
+        latest = data.jobs.find((j) => j.id === edit.id);
+      if (
+        previous &&
+        JSON.stringify({ ...previous, debt: 0 }) !==
+          JSON.stringify({ ...latest, debt: 0 })
+      )
+        flag(latest);
+    } else flag(null);
     state(data);
     select(
       (old) =>
         data.home || (Number(old.slice(1)) <= data.config.size ? old : "H2"),
     );
-    setEdit(null);
-    say("");
+    if (!keep) {
+      setEdit(null);
+      say("");
+    }
     compare(null);
     see(null);
     change(data.config);
     invite("");
     report("");
-    show((i) => (i === 5 ? 1 : i));
+    if (!keep) show((i) => (i === 5 ? 1 : i));
   }
   useEffect(() => {
-    if (!s || busy) return;
+    if (!s || busy || expired) return;
     let live = true,
-      checking = false;
-    const timer = setInterval(async () => {
-      if (checking || document.hidden) return;
-      checking = true;
+      timer,
+      failures = 0,
+      idle = 0,
+      running = false;
+    function schedule(ms) {
+      clearTimeout(timer);
+      if (live) timer = setTimeout(check, ms * (1 + Math.random() * 0.25));
+    }
+    async function check() {
+      if (!live || document.hidden || running) return;
+      running = true;
       try {
         if ((await request("revision")).rev !== s.rev) {
           const data = await request("state");
           if (live) {
-            reload(data);
+            reload(data, true);
             notify("Plan updated by another session. Review the latest times.");
           }
-        }
+        } else if (live && failures) notify("");
+        failures = 0;
       } catch (e) {
-        if (live)
-          notify(
-            e.message === "401"
-              ? "Session expired. Reload to reconnect."
-              : "Sync paused. Retrying…",
-          );
+        if (live) {
+          if (e.message === "401") {
+            expire(true);
+            setEdit(null);
+            say("");
+            return;
+          }
+          failures++;
+          notify("Sync paused. Retrying…");
+        }
       } finally {
-        checking = false;
+        running = false;
+        schedule(
+          failures
+            ? Math.min(60000, 4000 * 2 ** failures)
+            : ++idle < 5
+              ? 4000
+              : 15000,
+        );
       }
-    }, 3000);
+    }
+    function visible() {
+      if (!document.hidden) {
+        idle = 0;
+        schedule(600);
+      } else clearTimeout(timer);
+    }
+    document.addEventListener("visibilitychange", visible);
+    schedule(3100);
     return () => {
       live = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visible);
     };
-  }, [s, busy]);
+  }, [s, busy, !!edit, expired]);
   async function perform(fn) {
     if (busy) return;
     wait(true);
@@ -125,12 +198,18 @@ function App() {
       if (e.message === "409") {
         notify("This plan changed. Review the latest schedule.");
         try {
-          reload(await request("state"));
+          reload(await request("state"), true);
         } catch {
           notify("Please reload to reconnect.");
         }
+      } else if (e.message === "403" && !s) {
+        gate(true);
+        notify("Enter a valid operator code or open a resident invitation.");
       } else if (e.message === "401") {
         if (sessionStorage.resident) {
+          expire(true);
+          setEdit(null);
+          say("");
           notify(
             "Invitation expired or scenario replaced. Open a fresh invitation.",
           );
@@ -186,6 +265,46 @@ function App() {
       }
     });
   }
+  if (expired)
+    return (
+      <main className="panel narrow">
+        <h1>Invitation expired or scenario replaced</h1>
+        <p>Open a fresh invitation from your operator or leave this session.</p>
+        <button
+          className="primary"
+          onClick={() => {
+            delete sessionStorage.resident;
+            location.replace(location.pathname);
+          }}
+        >
+          Leave session
+        </button>
+      </main>
+    );
+  if (access && !s)
+    return (
+      <main className="panel narrow">
+        <h1>Operator access</h1>
+        <p>{error}</p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const access = e.target.elements.access.value;
+            perform(async () => reload(await request("demos", { access })));
+          }}
+        >
+          <input
+            name="access"
+            aria-label="Operator code"
+            type="password"
+            required
+          />
+          <button disabled={busy} className="primary">
+            Start society
+          </button>
+        </form>
+      </main>
+    );
   if (!s)
     return (
       <main>
@@ -208,6 +327,7 @@ function App() {
     "Impact & evidence",
   ][page];
   function planner(j) {
+    flag(null);
     setEdit(j || { ...geyser });
     say("");
     notify("");
@@ -299,6 +419,22 @@ function App() {
                   {start < slot(j.preferredStart) ? "earlier" : "later"} ·{" "}
                   {j.powerWatts / 1000} kW shifted
                 </p>
+              )}
+              {s.home && !fixed && !j.decision && !missing && (
+                <div className="reason">
+                  <b>
+                    {j.appliance === "Geyser" ? "Heating" : "Run"} finishes at{" "}
+                    {clock(start + j.durationMinutes / 15)}
+                  </b>
+                  <p>
+                    {start === slot(j.preferredStart)
+                      ? "Your preferred start fits this proposal."
+                      : "This shifts your run away from competing demand."}{" "}
+                    With your approval alone, the saved building peak goes from{" "}
+                    {fmt(metrics.confirmed.peak)} to{" "}
+                    {fmt(afterPeak(j, plan, start))} kW.
+                  </p>
+                </div>
               )}
               {page === 1 && (
                 <p>
@@ -436,7 +572,15 @@ function App() {
       <main className="wrap">
         <div className="row heading">
           <div>
-            <h1>{edit ? "Smart planner" : title}</h1>
+            <h1>
+              {edit
+                ? "Smart planner"
+                : s.home && page === 0
+                  ? "My morning routine"
+                  : page === 0
+                    ? "Society control room"
+                    : title}
+            </h1>
             <p>
               <MapPin /> Gulmohar Heights, Delhi <span>·</span> {c.size} homes{" "}
               <span>·</span> Simulated
@@ -461,7 +605,25 @@ function App() {
               preserved.
             </p>
           )}
-          {page === 0 && (
+          {page === 0 && s.home && (
+            <div className="resident">
+              <div>{list}</div>
+              <section className="panel summary">
+                <h2>My building</h2>
+                <strong>Saved peak · {fmt(metrics.confirmed.peak)} kW</strong>
+                <p>
+                  Target {plan.target} kW · {metrics.confirmed.overMinutes} min
+                  over
+                </p>
+                <p>
+                  Your choices apply to {home} only. Undecided appliances stay
+                  at their preferred time.
+                </p>
+                <p>Simulated · revision {s.rev}</p>
+              </section>
+            </div>
+          )}
+          {page === 0 && !s.home && (
             <div className="hero">
               <Sky />
               <div className="copy">
@@ -484,10 +646,16 @@ function App() {
               </div>
             </div>
           )}
-          {page === 0 && (
+          {page === 0 && !s.home && (
             <div className="gridmain">
               <div>
-                <Chart state={s} />
+                <Windows
+                  state={s}
+                  choose={(h) => {
+                    select(h);
+                    go(1);
+                  }}
+                />
                 <button className="note" onClick={() => go(2)}>
                   <ShieldCheck />
                   {chosen} {s.home ? "home" : "society"} choices · {s.storage} ·
@@ -495,6 +663,11 @@ function App() {
                 </button>
               </div>
               {list}
+            </div>
+          )}
+          {page === 0 && !s.home && (
+            <div className="mt-5">
+              <Chart state={s} />
             </div>
           )}
           {page === 1 && <div className="narrow">{list}</div>}
@@ -788,6 +961,26 @@ function App() {
           )}
           {edit && (
             <section className="panel narrow">
+              {conflict && (
+                <div role="alert">
+                  <b>
+                    This appliance changed elsewhere. Your draft is still here.
+                  </b>
+                  <p>
+                    Latest saved settings · {conflict.appliance} ·{" "}
+                    {conflict.powerWatts} W · {conflict.preferredStart} ·{" "}
+                    {conflict.decision || "undecided"}
+                  </p>
+                  <div className="actions">
+                    <button onClick={() => planner(conflict)}>
+                      Use saved settings
+                    </button>
+                    <button onClick={() => flag(null)}>
+                      Continue with my draft
+                    </button>
+                  </div>
+                </div>
+              )}
               <h2>{edit.id ? "Edit appliance" : "Add an appliance"}</h2>
               <p>
                 {s.bedrock
@@ -889,6 +1082,7 @@ function App() {
                 <button
                   className="primary"
                   disabled={
+                    !!conflict ||
                     !valid(
                       Object.fromEntries(
                         Object.keys(schema.properties)

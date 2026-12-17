@@ -8,7 +8,11 @@ const browser = await chromium.launch({
 });
 try {
   const film = await browser.newPage();
-  await film.evaluate(async () => {
+  const snippet = readFileSync("services/api/src/store.js", "utf8")
+    .match(/new PutCommand\(\{[\s\S]+?attribute_not_exists\(id\)",/)[0]
+    .split("\n")
+    .map((l) => l.trim());
+  await film.evaluate(async (snippet) => {
     const canvas = document.createElement("canvas");
     canvas.width = 1920;
     canvas.height = 1080;
@@ -36,13 +40,21 @@ try {
       recorder.stop();
       return done;
     };
-    window.draw = async ({ img, title, caption, voice }) => {
+    window.draw = async ({ img, title, caption, voice, side }) => {
       const pic = new Image();
       pic.src = "data:image/jpeg;base64," + img;
-      await pic.decode();
+      const op = new Image();
+      if (side) op.src = "data:image/jpeg;base64," + side;
+      await Promise.all([pic.decode(), side && op.decode()]);
       ctx.fillStyle = "#112550";
       ctx.fillRect(0, 0, 1920, 1080);
-      ctx.drawImage(pic, 520, 35);
+      if (side) {
+        ctx.drawImage(pic, 490, 35);
+        ctx.drawImage(op, 915, 185, 995, 718);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 28px system-ui";
+        ctx.fillText("Operator view   /   Live updates", 945, 145);
+      } else ctx.drawImage(pic, 520, 35);
       ctx.fillStyle = "#9accff";
       ctx.font = "bold 25px system-ui";
       ctx.fillText("WATT WHEN   /   DEMO", 48, 112);
@@ -65,6 +77,16 @@ try {
       ctx.font = "24px system-ui";
       ctx.fillText("Simulated homes · Delhi", 48, 936);
       ctx.fillText("AWS SDK · DynamoDB Local", 48, 980);
+      if (title === "After refresh") {
+        ctx.fillStyle = "#102042";
+        ctx.fillRect(15, 619, 490, 275);
+        ctx.fillStyle = "#7ee9cf";
+        ctx.font = "bold 20px monospace";
+        ctx.fillText("AWS SDK  /  store.js", 36, 658);
+        ctx.fillStyle = "#fff";
+        ctx.font = "18px monospace";
+        snippet.forEach((line, i) => ctx.fillText(line, 36, 695 + i * 29, 450));
+      }
       if (recorder.state === "inactive") recorder.start();
       if (voice) {
         const node = audio.createBufferSource();
@@ -76,16 +98,16 @@ try {
         return node.buffer.duration * 1000;
       }
     };
-  });
+  }, snippet);
   let n = 0;
-  await run(browser, async (p, caption, act) => {
+  await run(browser, async (p, caption, act, monitor) => {
     const title = [
       "07:00 rush",
       "Second peak",
       "The proposal",
       "Three approvals",
       "Home 5",
-      "Lost response",
+      "One decision",
       "Conflict · 409",
       "After refresh",
       "Fresh scenario",
@@ -114,6 +136,11 @@ try {
     ]);
     const frame = async (voice) =>
       film.evaluate((a) => window.draw(a), {
+        side: monitor
+          ? (await monitor.screenshot({ type: "jpeg", quality: 90 })).toString(
+              "base64",
+            )
+          : null,
         img: (await p.screenshot({ type: "jpeg", quality: 92 })).toString(
           "base64",
         ),

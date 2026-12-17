@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>Watt When · Observer notebook</title>
+  <style>
+    body {
+      max-width: 670px;
+      margin: 4vh auto;
+      padding: 20px;
+      background: #f2f6ff;
+      color: #152d55;
+      font: 16px/1.55 system-ui;
+    }
+    h1 {
+      letter-spacing: -1px;
+    }
+    form,
+    article {
+      background: white;
+      border-radius: 20px;
+      padding: 24px;
+      margin-top: 18px;
+    }
+    label {
+      display: block;
+      margin: 12px 0;
+    }
+    select,
+    button {
+      padding: 10px;
+      border: 1px solid #cfdaef;
+      background: white;
+      color: inherit;
+      border-radius: 9px;
+      font: inherit;
+    }
+    select {
+      display: block;
+      width: 100%;
+    }
+    button {
+      cursor: pointer;
+      margin: 6px 0;
+    }
+    button:first-of-type {
+      background: #214dc3;
+      color: white;
+    }
+    strong {
+      font-size: 20px;
+    }
+  </style>
+  <main>
+    <small>WATT WHEN / LOCAL STUDY</small>
+    <h1>Can a neighbour use it?</h1>
+    <p>
+      Use the six-home scenario, with H1, H2 and H4 accepted. Offer Home 5 in a
+      separate browser profile. Ask the participant to choose a time, explain
+      the saved peak, reconsider and find opt-out. Let them decline. Avoid
+      coaching.
+    </p>
+    <p>
+      Ask permission for anonymous notes. Explain that participation is
+      voluntary, they can stop at any time and no device is controlled. The
+      entries stay in memory until this page closes. Export only with
+      permission.
+    </p>
+    <form id="notes">
+      <label
+        ><input type="checkbox" required /> Adult participant agreed to
+        anonymous observation.</label
+      >
+      <label
+        >How early could heating finish?<select name="early" required>
+          <option value="">Choose</option>
+          <option>On time only</option>
+          <option>15 minutes</option>
+          <option>30 minutes</option>
+          <option>45 minutes or more</option>
+          <option>Unsure</option>
+        </select></label
+      >
+      <label
+        >First choice<select name="choice" required>
+          <option value="">Choose</option>
+          <option>Accepted</option>
+          <option>Kept preferred</option>
+          <option>Another time</option>
+          <option>Opted out</option>
+          <option>No decision</option>
+        </select></label
+      >
+      <label
+        >Main consideration<select name="reason" required>
+          <option value="">Choose</option>
+          <option>Convenience</option>
+          <option>Cooling</option>
+          <option>Household conflict</option>
+          <option>Trust</option>
+          <option>Helping neighbours</option>
+          <option>Other or unknown</option>
+        </select></label
+      >
+      <fieldset>
+        <legend>Completed without help</legend>
+        <label><input name="choiceTask" type="checkbox" />Made a choice</label
+        ><label
+          ><input name="peak" type="checkbox" />Explained the saved peak</label
+        ><label
+          ><input name="reconsider" type="checkbox" />Changed their mind</label
+        ><label><input name="exit" type="checkbox" />Found opt-out</label>
+      </fieldset>
+      <button>Record observation</button>
+    </form>
+    <article>
+      <strong id="summary" aria-live="polite">0 participants</strong>
+      <p>Observed choices only. No inference about real-world adherence.</p>
+      <button id="save" disabled>Export anonymous JSON</button>
+      <button id="undo">Undo last</button>
+    </article>
+  </main>
+  <script>
+    const rows = [],
+      byId = (id) => document.getElementById(id);
+    function update() {
+      const n = rows.length,
+        count = (key) => rows.filter((r) => r[key]).length;
+      byId("summary").textContent =
+        n +
+        " participants · " +
+        rows.filter((r) => r.choice === "Accepted").length +
+        " accepted · " +
+        count("choiceTask") +
+        " made a choice unaided · " +
+        count("peak") +
+        " understood saved demand · " +
+        count("reconsider") +
+        " reconsidered · " +
+        count("exit") +
+        " found opt-out";
+      byId("save").disabled = !n;
+    }
+    byId("notes").onsubmit = (e) => {
+      e.preventDefault();
+      rows.push(Object.fromEntries(new FormData(e.target)));
+      e.target.reset();
+      update();
+    };
+    byId("undo").onclick = () => {
+      rows.pop();
+      update();
+    };
+    byId("save").onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(
+        new Blob([JSON.stringify({ observations: rows }, null, 2)], {
+          type: "application/json",
+        }),
+      );
+      a.download = "anonymous-walkthrough.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    };
+  </script>
+</html>

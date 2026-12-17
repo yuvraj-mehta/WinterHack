@@ -16,3 +16,6 @@ jobs:
           sleep 5
           pnpm test
           pnpm test:e2e
+          node tests/admission.js
+          node tests/drafts.js
+          node tests/pilot.js

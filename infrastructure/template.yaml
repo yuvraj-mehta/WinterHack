@@ -1,6 +1,10 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Parameters:
+  HostKeyHash:
+    Type: String
+    NoEcho: true
+    AllowedPattern: '[a-f0-9]{64}'
   PrivateKeyHash:
     Type: String
     Default: ''
@@ -47,9 +51,13 @@ Resources:
   Http:
     Type: AWS::Serverless::HttpApi
     Properties:
+      RouteSettings:
+        'GET /api/v1/revision':
+          ThrottlingBurstLimit: 60
+          ThrottlingRateLimit: 24
       DefaultRouteSettings:
-        ThrottlingBurstLimit: 10
-        ThrottlingRateLimit: 3
+        ThrottlingBurstLimit: 24
+        ThrottlingRateLimit: 12
   Scheduler:
     Type: AWS::Serverless::Function
     Properties:
@@ -87,6 +95,7 @@ Resources:
           WEB_ORIGIN: !Ref Origin
           SCHEDULER: !Ref Scheduler
           INTELLIGENCE: !Ref Intelligence
+          HOST_KEY_HASH: !Ref HostKeyHash
           AI_ENABLED: !If [PrivateInference, '1', '0']
           AI_KEY_HASH: !Ref PrivateKeyHash
           TABLE: !Ref Sessions
@@ -99,6 +108,12 @@ Resources:
               Action: lambda:InvokeFunction
               Resource: [!GetAtt Scheduler.Arn, !GetAtt Intelligence.Arn]
       Events:
+        Sync:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Http
+            Path: /api/v1/revision
+            Method: GET
         Proxy:
           Type: HttpApi
           Properties:

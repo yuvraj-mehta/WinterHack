@@ -153,3 +153,29 @@ test("1,626 scenarios never increase peak, overload duration or disturb already 
     }
   assert.equal(count, 1626);
 });
+test("stable approvals on 8a87d76 and current seed 0–19 schedules", async () => {
+  const { slot } = await import("../packages/contracts/index.js");
+  const { default: prior } = await import("./prior-starts.json", {
+    with: { type: "json" },
+  });
+  const totals = [0, 0];
+  for (const [seed, old] of prior.entries()) {
+    const config = { ...defaults, seed },
+      jobs = profiles(config),
+      f = forecast(config);
+    const run = (pinned) => schedule({ config, jobs, ...f, pinned });
+    for (const [k, pinned] of [old, run().starts].entries()) {
+      for (const j of jobs) {
+        if (slot(j.preferredStart) === pinned[j.id]) continue;
+        j.lock = pinned[j.id];
+        const plan = run(pinned);
+        assert(plan.feasible);
+        assert.deepEqual(plan.starts, pinned);
+        totals[k]++;
+        delete j.lock;
+      }
+    }
+  }
+  console.log("Stable approvals", totals);
+  assert.equal(totals[0], 266);
+});

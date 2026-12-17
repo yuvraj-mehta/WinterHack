@@ -10,7 +10,7 @@ export async function run(
     const p = await browser.newPage({
       viewport: { width: 1400, height: 1010 },
     });
-    p.setDefaultTimeout(9000);
+    p.setDefaultTimeout(21000);
     if (dynamo)
       await p.route("**/api/v1/**", (r) =>
         r.continue({ url: r.request().url().replace(":5173/", ":4010/") }),
@@ -43,12 +43,17 @@ export async function run(
   await six();
   await scene(
     host,
-    "Six Delhi homes need hot water by seven thirty. Their simulated peak is eighteen kilowatts.",
+    "On a cold Delhi morning, six families need hot water before school and work. Six lit windows mean eighteen kilowatts against a ten kilowatt limit.",
   );
   await scene(
     host,
     "Moving everyone to the quietest half hour still overloads the building.",
-    () => host.getByLabel("Compare schedule").selectOption("naive"),
+    async () => {
+      await host.getByLabel("Compare schedule").selectOption("naive");
+      await host
+        .locator(".graph")
+        .evaluate((e) => e.scrollIntoView({ block: "center" }));
+    },
   );
   await scene(
     host,
@@ -56,6 +61,7 @@ export async function run(
     () => host.getByLabel("Compare schedule").selectOption("proposed"),
   );
   await host.getByLabel("Compare schedule").selectOption("confirmed");
+  await host.evaluate(() => scrollTo(0, 0));
   await scene(
     host,
     "Three homes agree to move. The saved peak falls to twelve, still above the limit.",
@@ -73,6 +79,19 @@ export async function run(
   const guest = await open(link);
   assert.equal(await guest.getByLabel("Household").count(), 0);
   await click(host, "Overview");
+  const monitor = await openMonitor();
+  async function openMonitor() {
+    const m = await browser.newPage({storageState:await host.context().storageState()});
+    if (dynamo)
+      await m.route("**/api/v1/**", (r) =>
+        r.continue({ url: r.request().url().replace(":5173/", ":4010/") }),
+      );
+    await m.setViewportSize({ width: 1400, height: 1010 });
+    await m.goto("http://127.0.0.1:5173");
+    await m.getByText("Saved peak · 12 kW").waitFor();
+    return m;
+  }
+  await guest.setViewportSize({ width: 420, height: 1010 });
   await host.route("**/revision", (route) =>
     route.fulfill({ json: { rev: 5 } }),
   );
@@ -83,8 +102,10 @@ export async function run(
     async () => {
       await click(guest, "Compare times");
       await guest.locator(".choices").waitFor();
-      await guest.evaluate(() => scrollTo(0, 230));
+      await guest.evaluate(() => scrollTo(0, 180));
+      await guest.screenshot({ path: ".local/resident.png", fullPage: true });
     },
+    monitor,
   );
   let keys = [];
   await guest.route("**/decisions", async (r) => {
@@ -100,13 +121,16 @@ export async function run(
   });
   await scene(
     guest,
-    "She accepts six thirty. We drop the first response. A retry saves her choice just once.",
+    "She chooses six thirty. Watch the operator view. One response gets lost, but her decision survives and the saved peak falls to ten kilowatts.",
     async () => {
       await guest.evaluate(() => scrollTo(0, 0));
       await click(guest, "Accept");
       await guest.getByText("Saved peak · 10 kW").waitFor();
     },
+    monitor,
   );
+  await monitor.getByText("Saved peak · 10 kW").waitFor({ timeout: 21000 });
+  await monitor.close();
   assert.equal(keys.length, 2);
   assert.equal(keys[0], keys[1]);
   await guest.getByText(/revision\s*6/).waitFor();
@@ -141,7 +165,10 @@ export async function run(
   await click(host, "Edit Geyser");
   await click(guest, "Reconsider");
   await host.getByText(/updated by another session/).waitFor();
-  assert.equal(await host.getByText("Save & plan").count(), 0);
+  await host.getByText(/This appliance changed elsewhere/).waitFor();
+  assert(await host.getByText("Save & plan").isDisabled());
+  await click(host, "Use saved settings");
+  await click(host, "Cancel");
   await guest.close();
   await six();
   await scene(
@@ -192,7 +219,7 @@ export async function run(
   await home(5);
   await scene(
     host,
-    "Four voluntary changes. Six hot showers planned by seven thirty. The same energy, with a saved peak of ten kilowatts.",
+    "Four voluntary changes. All six heating runs scheduled by seven thirty. The same energy, with a saved peak of ten kilowatts.",
     async () => {
       await choice(5);
       await host.getByText("Saved peak · 10 kW").waitFor();

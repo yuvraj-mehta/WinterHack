@@ -11,3 +11,5 @@ Product owner invites three to five willing adults with experience of a shared a
 5. Reset the sandbox after each session. Tally completions and choices with a denominator. Report refusals and unclear answers. Separate observed usability from stated willingness and from actual adherence, which this protocol cannot measure.
 
 If two people confuse proposed and saved demand, revise the hero and repeat with new participants. If early heating is the main objection, use the earliest-start and maximum-shift controls to test a tighter window before introducing any thermal claims.
+
+Open [the observer notebook](pilot.html) locally in a separate browser window. It runs offline, collects categorical answers only, and keeps no persistent copy unless the observer explicitly exports JSON. Use only with consent. The form test uses disposable synthetic input. No participant responses are included.

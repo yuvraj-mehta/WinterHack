@@ -9,13 +9,24 @@ const app = express(),
 const quotas = new Map();
 api.use((req, res, next) => {
   const now = Date.now();
-  const key = req.ip + "-" + (req.path === "/interpret" ? "ai" : "requests");
+  const lane =
+    req.path === "/revision"
+      ? "sync"
+      : req.path === "/interpret"
+        ? "ai"
+        : req.path === "/demos"
+          ? "create"
+          : "requests";
+  const key = req.ip + "-" + lane;
   if (!quotas.has(key) || quotas.get(key).end < now)
     quotas.set(key, { count: 0, end: now + 60000 });
   if (quotas.size > 2000)
     for (const [k, v] of quotas) if (v.end < now) quotas.delete(k);
-  if (++quotas.get(key).count > (req.path === "/interpret" ? 8 : 150))
-    return res.sendStatus(429);
+  if (
+    ++quotas.get(key).count >
+    { sync: 1200, ai: 8, create: 25, requests: 450 }[lane]
+  )
+    return res.set("Retry-After", "5").sendStatus(429);
   next();
 });
 const lambda = new LambdaClient({ maxAttempts: 1 });
@@ -90,7 +101,12 @@ async function compute(d, prior, home) {
     config = d.config;
   const forecast =
     prior ?? (await invoke("INTELLIGENCE", { op: "forecast", config }));
-  const plan = await invoke("SCHEDULER", { jobs, config, ...forecast });
+  const plan = await invoke("SCHEDULER", {
+    jobs,
+    config,
+    pinned: d.pinned,
+    ...forecast,
+  });
   if (home) {
     const ids = new Set(jobs.filter((j) => j.home === home).map((j) => j.id));
     plan.starts = Object.fromEntries(
@@ -101,6 +117,7 @@ async function compute(d, prior, home) {
 
   return {
     rev: d.rev,
+    scenario: d.epoch || "legacy",
     config,
     home,
     jobs: home ? jobs.filter((j) => j.home === home) : jobs,
@@ -141,6 +158,15 @@ app.use(express.json({ limit: "16kb" }));
 app.get("/health", (_, res) => res.json({ storage }));
 app.use("/api/v1", api);
 api.post("/demos", async (req, res) => {
+  if (process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.HOST_KEY_HASH) {
+    if (
+      !process.env.HOST_KEY_HASH ||
+      !req.body?.access ||
+      typeof req.body.access !== "string" ||
+      hash(req.body.access) !== process.env.HOST_KEY_HASH
+    )
+      return res.sendStatus(403);
+  }
   const token = randomBytes(32).toString("hex");
   const d = {
     ...fresh(),
@@ -221,6 +247,7 @@ api.post("/alternatives", async (req, res) => {
       config,
       jobs,
       compare: job.id,
+      pinned: req.demo.pinned,
       ...(await invoke("INTELLIGENCE", { op: "forecast", config })),
     }),
   );
@@ -283,7 +310,7 @@ async function mutate(req, res) {
     return receipt.signature === signature
       ? res.json(await compute(d, null, req.home))
       : res.sendStatus(409);
-  let prior;
+  let prior, pinned;
   const receipts = d.receipts;
   if (b.rev !== before) return res.sendStatus(409);
   if (req.path === "/demos/reset") Object.assign(d, fresh());
@@ -332,13 +359,17 @@ async function mutate(req, res) {
       if (b.action === "unlock") delete d.locks[b.id];
       else {
         if (job.lock != null) return res.sendStatus(409);
-        if (b.action === "accept") {
+        if (b.action === "accept" || b.action === "choose") {
           const { plan, forecast } = await compute(d);
           prior = forecast;
-          if (b.start !== plan.starts[b.id]) return res.sendStatus(409);
+          if (b.start === plan.starts[b.id] && plan.feasible)
+            pinned = plan.starts;
+          if (b.action === "accept" && b.start !== plan.starts[b.id])
+            return res.sendStatus(409);
           if (b.action === "accept" && plan.unresolved.includes(b.id))
             return res.sendStatus(422);
-        } else if (
+        }
+        if (
           b.action === "choose" &&
           (!Number.isInteger(b.start) ||
             b.start < slot(job.earliestStart) ||
@@ -354,6 +385,8 @@ async function mutate(req, res) {
       }
     }
   }
+  if (pinned) d.pinned = pinned;
+  else delete d.pinned;
   d.rev++;
   d.receipts = [...receipts.slice(-49), { key: b.key, signature }];
   const state = await compute(d, prior, req.home);
@@ -378,7 +411,7 @@ app.use((err, req, res, next) => {
     .status(err.status || 503)
     .json({ error: "Unable to complete request. Check services and retry." });
 });
-export const server=app.listen(
+export const server = app.listen(
   Number(process.env.PORT || 4000),
   process.env.AWS_LAMBDA_FUNCTION_NAME ? "0.0.0.0" : "127.0.0.1",
 );

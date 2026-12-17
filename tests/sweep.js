@@ -2,13 +2,15 @@ import { forecast } from "../services/intelligence/src/model.js";
 import { profiles, defaults } from "../packages/fixtures/index.js";
 import { schedule } from "../services/scheduler/src/engine.js";
 import { slot } from "../packages/contracts/index.js";
-const rows = [];
+const rows = [],
+  pair = [];
 for (const temperature of [6, 18])
   for (const participation of [0, 20, 40, 60, 80, 100]) {
     const trials = Array.from({ length: 20 }, (_, seed) => {
       const config = { ...defaults, temperature, participation, seed };
       const jobs = profiles(config);
       const p = schedule({ jobs, config, ...forecast(config) });
+      if (p.feasible && p.baseline.fit) pair.push([p.baseline.shift, p.shift]);
       return {
         before: p.metrics.original.peak,
         peak: p.metrics.proposed.peak,
@@ -47,5 +49,18 @@ function week(rotate) {
   return debt;
 }
 console.log(
-  JSON.stringify({ rows, staticWeek: week(false), rotating: week(true) }),
+  JSON.stringify({
+    paired: {
+      count: pair.length,
+      ...Object.fromEntries(
+        ["first", "ours"].map((k, i) => [
+          k,
+          Number((pair.reduce((a, b) => a + b[i], 0) / pair.length).toFixed(2)),
+        ]),
+      ),
+    },
+    rows,
+    staticWeek: week(false),
+    rotating: week(true),
+  }),
 );

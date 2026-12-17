@@ -17,7 +17,7 @@ export function Windows({ state: { jobs, plan, config }, choose }) {
       .map((j) => j.home),
   );
   return (
-    <section className="panel mt-5">
+    <section className="panel tower">
       <h2>Inside the society · {clock(i)} IST</h2>
       <div className="actions">
         {["confirmed", "proposed"].map((k) => (
@@ -30,6 +30,30 @@ export function Windows({ state: { jobs, plan, config }, choose }) {
           </button>
         ))}
       </div>
+      <div className="meter">
+        <span
+          style={{
+            width:
+              Math.min(
+                100,
+                plan.curves[mode][i] / Math.max(1, plan.target * 10),
+              ) + "%",
+            background:
+              plan.curves[mode][i] > plan.target * 1000 ? "#db6540" : "#16a389",
+          }}
+        />
+      </div>
+      <p>
+        {plan.target} kW target · {jobs.filter((j) => j.decision).length} saved
+        decisions ·{" "}
+        {
+          jobs.filter(
+            (j) =>
+              j.lock == null && plan.starts[j.id] !== slot(j.preferredStart),
+          ).length
+        }{" "}
+        shifts awaiting approval
+      </p>
       <label className="slider">
         {active.size} homes running appliances · {plan.curves[mode][i] / 1000}{" "}
         kW including background
@@ -41,7 +65,12 @@ export function Windows({ state: { jobs, plan, config }, choose }) {
           onChange={(e) => set(+e.target.value)}
         />
       </label>
-      <div className="apartments">
+      <div
+        className="apartments"
+        style={{
+          gridTemplateColumns: config.size === 6 ? "repeat(3,1fr)" : undefined,
+        }}
+      >
         {Array.from({ length: config.size }, (_, n) => "H" + (n + 1)).map(
           (h) => (
             <button
@@ -123,6 +152,11 @@ export function Replay() {
       </section>
       <section className="panel">
         <h2>Participation test</h2>
+        <p>
+          Across {sweep.paired.count} jointly feasible scenarios, nearest first
+          fit averaged {sweep.paired.first} minutes shifted. Watt When averaged{" "}
+          {sweep.paired.ours}. Both use identical inputs.
+        </p>
         <p>
           48 simulated homes · 65 kW · 20 seeds per row. Mean peaks and total
           minutes shifted. Fits count days under target.

@@ -28,12 +28,13 @@ export function verify(base, jobs, starts, load, limit) {
   if (rebuilt.some((v, i) => load[i] !== v)) throw Error("Load mismatch");
   return rebuilt.every((v) => v <= limit);
 }
-export function schedule({ base, jobs, config, evaluation, compare }) {
+export function schedule({ base, jobs, config, evaluation, compare, pinned }) {
   const reserve = evaluation?.reserveWatts || 0,
     limit = Math.max(0, config.limit * 1000 - reserve);
   if (compare) {
     const j = jobs.find((j) => j.id === compare);
     const p = slot(j.preferredStart);
+    const current = schedule({ base, jobs, config, evaluation, pinned });
     const options = base
       .map((_, i) => i)
       .filter(
@@ -49,6 +50,10 @@ export function schedule({ base, jobs, config, evaluation, compare }) {
         base,
         config,
         evaluation,
+        pinned:
+          current.feasible && start === current.starts[compare]
+            ? current.starts
+            : null,
         jobs: jobs.map((a) =>
           a.home !== j.home
             ? a
@@ -117,6 +122,7 @@ export function schedule({ base, jobs, config, evaluation, compare }) {
   const slack = (j) =>
     slot(j.deadline) - slot(j.earliestStart) - j.durationMinutes / 15;
   const order = (j) => (Number(j.home.slice(1)) + config.seed) % config.size;
+  const householdOrder = [...pending];
   pending.sort(
     (a, b) =>
       slack(a) - slack(b) ||
@@ -140,9 +146,12 @@ export function schedule({ base, jobs, config, evaluation, compare }) {
       ) {
         if (!allowed(j, s)) continue;
         const max = Math.max(...range(j, s).map((i) => load[i] + j.powerWatts));
-        const value = near
-          ? Math.abs(s - p) * 1e8 + max
-          : max * 100 + Math.abs(s - p);
+        const value =
+          near === "first"
+            ? Math.abs(s - p)
+            : near
+              ? Math.abs(s - p) * 1e8 + max
+              : max * 100 + Math.abs(s - p);
         if (max <= limit && value < score) {
           best = s;
           score = value;
@@ -243,7 +252,25 @@ export function schedule({ base, jobs, config, evaluation, compare }) {
     unresolved: [],
   };
   const violations = (a) => a.filter((w) => w > limit).length;
-  const choices = [best, run(pending, true)]
+  const first = run(householdOrder, "first");
+  const baseline = {
+    peak: peak(first.load) / 1000,
+    shift: jobs.reduce(
+      (v, j) => v + 15 * Math.abs(first.starts[j.id] - slot(j.preferredStart)),
+      0,
+    ),
+    moved: jobs.filter((j) => first.starts[j.id] !== slot(j.preferredStart))
+      .length,
+    fit: verify(base, jobs, first.starts, first.load, limit),
+  };
+  const choices = [
+    best,
+    run(pending, true),
+    first,
+    run([...householdOrder].reverse(), "first"),
+    run(pending, "first"),
+    run(householdOrder, "near"),
+  ]
     .map(refine)
     .filter(
       (x) =>
@@ -263,10 +290,28 @@ export function schedule({ base, jobs, config, evaluation, compare }) {
       violations(a.load) - violations(b.load) ||
       Math.max(0, peak(a.load) - limit) - Math.max(0, peak(b.load) - limit) ||
       a.unresolved.length - b.unresolved.length ||
-      a.moved - b.moved ||
+      a.shift - b.shift ||
       a.worst - b.worst ||
-      a.shift - b.shift,
+      a.moved - b.moved,
   )[0];
+  // A previously feasible proposal stays intact on an exact approval.
+  if (pinned) {
+    const load = [...base];
+    for (const j of jobs) add(load, j, pinned[j.id]);
+    if (!verify(base, jobs, pinned, load, limit))
+      throw Error("Invalid saved proposal");
+    const minutes = jobs.map(
+      (j) => 15 * Math.abs(pinned[j.id] - slot(j.preferredStart)),
+    );
+    best = {
+      starts: pinned,
+      load,
+      unresolved: [],
+      shift: minutes.reduce((a, b) => a + b, 0),
+      worst: Math.max(...minutes),
+      moved: minutes.filter(Boolean).length,
+    };
+  }
   const feasible = verify(base, jobs, best.starts, best.load, limit);
   const curves = { original, naive, proposed: best.load, confirmed };
   const metrics = Object.fromEntries(
@@ -283,6 +328,7 @@ export function schedule({ base, jobs, config, evaluation, compare }) {
     throw Error("Energy mismatch");
   return {
     ...best,
+    baseline,
     flatPeak,
     target: limit / 1000,
     reserve,

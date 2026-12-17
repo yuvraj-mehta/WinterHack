@@ -53,6 +53,9 @@ Open [the local app](http://127.0.0.1:5173). Ports 4000–4002 must be free. No 
 pnpm lint
 pnpm test
 pnpm test:e2e
+node tests/admission.js
+node tests/drafts.js
+node tests/pilot.js
 pnpm build
 node infrastructure/build.js
 ```
@@ -65,10 +68,10 @@ node infrastructure/local.js
 TABLE=WattWhen DYNAMO_ENDPOINT=http://127.0.0.1:8000 AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local AWS_REGION=us-east-1 pnpm dev
 ```
 
-Use a fresh browser context when changing stores. Only use dummy keys with this loopback endpoint.
+For paired browser runs, local rate-limit testing and video playback checks, see the [demo guide](docs/demo-script.md). Use a fresh browser context when changing stores. Only use dummy keys with this loopback endpoint.
 
 ## Demo
-1. Start on Overview. Compare Coordinated with Same advice and Saved choices.
+1. Start on Overview. Use the building slider, then scroll down to compare Coordinated with Same advice and Saved choices.
 2. Try Smart planner with `Geyser 30 min 6:30 se 7:15 tak`. Check the editable draft, then cancel.
 3. In Simulator choose 6 homes, run the simulation and apply it. This starts a fresh scenario in your session.
 4. Look at Society. The peak should fall from 18 to 10 kW in the proposed schedule.
@@ -77,12 +80,12 @@ Use a fresh browser context when changing stores. Only use dummy keys with this 
 7. Use Reset demo to return to 48 homes. See [recording and recovery notes](docs/demo-script.md).
 
 ## Screenshots
-[Mobile layout](docs/mobile.png)
+[Mobile operator layout](docs/mobile.png) · [Resident screen](docs/resident.png) · [Pilot protocol](docs/resident-pilot.md)
 
 ![Overview with the forecast and household decisions](docs/overview.png)
 
 ## Technical challenges
-A single recommendation can create a second peak. The scheduler checks all contiguous candidate slots and retries bounded reorderings for missed jobs. It makes no optimality guarantee. A stale version cannot overwrite another choice. The [evaluation](docs/evaluation.md) separates forecast errors from scheduling simulations.
+A single recommendation can create a second peak. The scheduler checks all contiguous candidate slots and retries bounded reorderings for missed jobs. Exact approval of a feasible slot preserves the entire proposal. Across 172 jointly feasible synthetic scenarios the scheduler averaged 130.29 total shift minutes versus 140.15 for nearest first fit. Both met the same 172 of 240 targets. It makes no optimality guarantee. A stale version cannot overwrite another choice. The [evaluation](docs/evaluation.md) separates forecast errors from scheduling simulations.
 
 ## Impact
 In the reference simulation, the preferred peak is 18 kW, independent suggestions produce 16 kW, and coordination yields 10 kW. All use 13.5 kWh between 06:00 and 07:30. This demonstrates redistribution only. We have no evidence of avoided outages, bill savings or actual adoption.
