@@ -12,7 +12,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint && pnpm build && node infrastructure/build.js
       - run: |
-          node dev.js &
+          WATT_CODEX=0 node dev.js &
           sleep 5
           pnpm test
           pnpm test:e2e
@@ -20,3 +20,5 @@ jobs:
           node tests/drafts.js
           node tests/pilot.js
           node tests/round.js
+          node tests/recovery.js
+          node tests/staging.js

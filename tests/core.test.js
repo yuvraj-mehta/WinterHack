@@ -98,7 +98,7 @@ test("local parser, malformed extraction, model timeout and weather failure", as
     );
   process.env.BEDROCK_MODEL = "mock";
   try {
-    for (const send of [
+    for (const [index, send] of [
       async () => ({
         output: {
           message: {
@@ -109,13 +109,13 @@ test("local parser, malformed extraction, model timeout and weather failure", as
       async () => {
         throw Error("Timeout");
       },
-    ]) {
+    ].entries()) {
       assert.deepEqual(
         await handler(
           { op: "interpret", text: "test", paid: true },
           { testClient: { send } },
         ),
-        { manual: true },
+        { manual: true, reason: index ? "timeout" : "format" },
       );
     }
   } finally {
@@ -178,4 +178,72 @@ test("stable approvals on 8a87d76 and current seed 0–19 schedules", async () =
   }
   console.log("Stable approvals", totals);
   assert.equal(totals[0], 266);
+});
+test("Codex drafts reject malformed fields and never import decisions", async () => {
+  const { normalizeRoutine } =
+    await import("../services/intelligence/src/local.js");
+  const input = {
+    appliance: "Geyser",
+    durationMinutes: 30,
+    deadline: "7:30",
+    powerWatts: 0,
+    earliestStart: "06:00",
+    preferredStart: "",
+    lock: 0,
+  };
+  const { draft, defaultPower } = normalizeRoutine(input);
+  assert(defaultPower);
+  assert.equal(draft.preferredStart, "07:00");
+  assert.equal(draft.lock, undefined);
+  for (const patch of [
+    { deadline: "25:30" },
+    { durationMinutes: 17 },
+    { appliance: "Unknown" },
+    { appliance: "EV charger" },
+    { earliestStart: "08:00" },
+  ])
+    assert.equal(normalizeRoutine({ ...input, ...patch }), null);
+});
+test("split appliances without splitting times and normalize explicit times", async () => {
+  const { reconcile, splitRoutines } =
+    await import("../services/intelligence/src/routines.js");
+  const heater =
+    "Use my 1.5 kW room heater for 30 minutes between 6 AM and 8 AM.";
+  assert.deepEqual(splitRoutines(heater), [heater]);
+  assert.deepEqual(reconcile(heater, {}), {
+    deadline: "08:00",
+    earliestStart: "06:00",
+    durationMinutes: 30,
+    powerWatts: 1500,
+    preferredStart: "",
+  });
+  const washer = reconcile("washing machine for 60 minutes by 10 am", {
+    earliestStart: "06:00",
+    preferredStart: "07:00",
+    powerWatts: 500,
+  });
+  assert.equal(washer.earliestStart, "");
+  assert.equal(washer.preferredStart, "");
+  assert.equal(washer.powerWatts, 0);
+  assert.equal(reconcile("by 12 PM", {}).deadline, "12:00");
+  assert.equal(reconcile("by 12 AM", {}).deadline, "00:00");
+  assert.equal(
+    splitRoutines("geyser by 7 am and washing machine by 10 am").length,
+    2,
+  );
+  assert.equal(splitRoutines("geyser; water pump; EV charger").length, 3);
+  assert.deepEqual(splitRoutines("geyser washing machine"), []);
+  assert.deepEqual(
+    splitRoutines("geyser by 7 am and 1,500 W room heater by 8 am"),
+    ["geyser by 7 am", "1,500 W room heater by 8 am"],
+  );
+  assert.equal(
+    reconcile("between 6 am and 8 am or between 7 am and 9 am", {}),
+    null,
+  );
+  assert.equal(
+    reconcile("between 6 am and 8 am. Correction: between 7 am and 9 am", {})
+      .deadline,
+    "09:00",
+  );
 });

@@ -65,7 +65,7 @@ async function request(
       ...(key ? { "X-Demo-Key": key } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(18000),
+    signal: AbortSignal.timeout(body?.local ? 98000 : 18000),
   });
   if (r.status === 429 && path !== "revision" && attempt < 2) {
     await pause(
@@ -86,6 +86,17 @@ async function request(
   return data;
 }
 function App() {
+  const [retry, setRetry] = useState(false),
+    [checkPower, setCheckPower] = useState(false);
+  const [additional, setAdditional] = useState([]),
+    [blocked, block] = useState(false);
+  function promptChanged(value) {
+    say(value);
+    block(true);
+    note("");
+    setRetry(false);
+  }
+  const [modelNote, note] = useState("");
   const [conflict, flag] = useState(null),
     [expired, expire] = useState(false),
     [access, gate] = useState(false);
@@ -333,6 +344,11 @@ function App() {
     "Impact & evidence",
   ][page];
   function planner(j) {
+    setCheckPower(false);
+    setRetry(false);
+    block(false);
+    setAdditional([]);
+    note("");
     flag(null);
     setEdit(j || { ...geyser });
     say("");
@@ -935,7 +951,8 @@ function App() {
                   Computation: s.compute,
                   Storage: s.storage,
                   Revision: s.rev,
-                  Bedrock: s.bedrock ? "Configured" : "Local rules",
+                  Bedrock: s.bedrock ? "Configured" : "Off",
+                  "Development LLM": s.localModel ? "Codex CLI" : "Off",
                   "Placement failures (visible)": plan.unresolved.length,
                   "Proposed overload": metrics.proposed.overMinutes + " min",
                   "Worst shift": plan.worst + " min",
@@ -1106,83 +1123,252 @@ function App() {
               )}
               <h2>{edit.id ? "Edit appliance" : "Add an appliance"}</h2>
               <p>
-                {s.bedrock
-                  ? "Enter a routine for Bedrock to interpret. Verify every field before saving."
-                  : "Local rules · Try the example or Geyser 30 min 6:30 se 7:15 tak. Verify all fields."}
+                {s.localModel
+                  ? "Codex CLI · Draft with AI sends your routine to OpenAI using this computer’s signed-in account. Use synthetic data. Enter up to three appliances separated by semicolons. Include duration, deadline and power for each. Review every field."
+                  : s.bedrock
+                    ? "Draft with AI sends up to three synthetic routines to Amazon Bedrock. Separate with semicolons. Review every field."
+                    : "Local rules · Try the example or Geyser 30 min 6:30 se 7:15 tak. Verify all fields."}
               </p>
               {
                 <>
                   <textarea
                     maxLength={500}
-                    placeholder="Geyser 30 min between 06:30 and 07:15"
+                    aria-label="Describe your routine"
+                    placeholder={
+                      s.localModel
+                        ? "Run my geyser for 30 minutes before 7:30 AM, starting no earlier than 6 AM"
+                        : "Geyser 30 min between 06:30 and 07:15"
+                    }
                     value={text}
-                    onChange={(e) => say(e.target.value)}
+                    onChange={(e) => {
+                      promptChanged(e.target.value);
+                    }}
                   />
+                  {(s.localModel || s.bedrock) && (
+                    <div className="actions">
+                      <button
+                        className="primary"
+                        disabled={!text.trim()}
+                        onClick={() =>
+                          perform(async () => {
+                            const key = s.localModel
+                              ? null
+                              : prompt("Private demo key for Bedrock");
+                            if (!s.localModel && !key) return;
+                            block(true);
+                            setRetry(true);
+                            note(
+                              s.localModel
+                                ? "Drafting with Codex…"
+                                : "Drafting with Bedrock…",
+                            );
+                            try {
+                              const result = await request(
+                                "interpret",
+                                { text, local: s.localModel },
+                                "POST",
+                                key,
+                              );
+                              if (!result.draft) {
+                                const message = {
+                                  ambiguous:
+                                    "Check the power, times and duration. Give one valid value per field.",
+                                  login:
+                                    "Check the provider login or permissions.",
+                                  timeout:
+                                    "Draft timed out. Try again or enter the fields.",
+                                  limit:
+                                    "Provider limit reached. Wait before retrying.",
+                                  format:
+                                    "Unexpected response. Retry or use manual fields.",
+                                }[result.reason];
+                                if (message) {
+                                  note(message);
+                                  return;
+                                }
+                                note(
+                                  result.reason === "split"
+                                    ? "Separate up to three appliances with a semicolon, each with its own time and duration."
+                                    : result.reason === "busy"
+                                      ? "The model is busy. Try again shortly."
+                                      : result.reason === "details"
+                                        ? "No complete draft. Include duration, finish time and power in watts. Use 15-minute steps."
+                                        : "Provider unavailable. Retry or enter the fields manually.",
+                                );
+                                return;
+                              }
+                              block(false);
+                              setRetry(false);
+                              setCheckPower(result.reviewPower);
+                              setAdditional(result.additional || []);
+                              setEdit({
+                                ...edit,
+                                ...result.draft,
+                                priority: edit.priority,
+                                flexibility: edit.flexibility,
+                              });
+                              note(
+                                result.provider +
+                                  " · Draft ready. " +
+                                  (result.additional?.length
+                                    ? result.additional.length +
+                                      1 +
+                                      " appliances. Review every section and fill missing watts. "
+                                    : "") +
+                                  (result.defaultPower
+                                    ? "Assumed a 2,000 W geyser. "
+                                    : "") +
+                                  "Check times, power and flexibility before saving.",
+                              );
+                            } catch {
+                              note(
+                                "No model response. Your previous fields are unchanged.",
+                              );
+                            }
+                          })
+                        }
+                      >
+                        <Sparkles /> {retry ? "Retry draft" : "Draft with AI"}
+                      </button>
+                      <button
+                        onClick={() => {
+                          promptChanged(
+                            "Mujhe subah 7:30 tak garam paani chahiye, geyser 30 minutes chalana hai.",
+                          );
+                          note("");
+                        }}
+                      >
+                        Try Hinglish
+                      </button>
+                    </div>
+                  )}
+                  {modelNote && (
+                    <p role="status" className="reason">
+                      {modelNote}
+                    </p>
+                  )}
                   <button
                     className="link"
                     onClick={() =>
                       perform(async () => {
-                        const r = await request(
-                          "interpret",
-                          { text },
-                          "POST",
-                          s.bedrock
-                            ? prompt(
-                                "Private demo key for Bedrock. Leave empty for local rules.",
-                              )
-                            : null,
-                        );
-                        if (r.draft) setEdit({ ...edit, ...r.draft });
-                        else
+                        note("");
+                        block(true);
+                        const r = await request("interpret", { text });
+                        if (r.draft) {
+                          setAdditional([]);
+                          setRetry(false);
+                          setCheckPower(false);
+                          block(false);
+                          setEdit({ ...edit, ...r.draft });
+                        } else
                           notify(
-                            "Could not interpret. Please use the fields below.",
+                            r.reason === "split"
+                              ? "Use Draft with AI for multiple appliances or enter one at a time."
+                              : "Could not interpret. Please use the fields below.",
                           );
                       })
                     }
                   >
-                    Fill from text
+                    {s.localModel || s.bedrock
+                      ? "Use simple rules"
+                      : "Fill from text"}
                   </button>
                 </>
               }
-              <div className="inputs">
-                {Object.entries(schema.properties).map(([k, r]) => (
-                  <label key={k}>
-                    {{
-                      maxShiftMinutes: "Maximum shift (min, optional)",
-                      powerWatts: "Power (W)",
-                      durationMinutes: "Duration (minutes)",
-                      earliestStart: "Earliest start",
-                      preferredStart: "Preferred start",
-                    }[k] || k}
-                    {r.enum ? (
-                      <select
-                        value={edit[k] ?? ""}
-                        onChange={(e) => input(k, e.target.value)}
-                      >
-                        {r.enum.map((x) => (
-                          <option key={x}>{x}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type={r.pattern ? "time" : "number"}
-                        step={r.pattern ? 900 : r.multipleOf || 1}
-                        value={edit[k] ?? ""}
-                        onChange={(e) =>
-                          input(
-                            k,
-                            r.pattern
-                              ? e.target.value
-                              : e.target.value === ""
-                                ? undefined
-                                : +e.target.value,
-                          )
-                        }
-                      />
+              {checkPower && (
+                <div role="alert" className="reason">
+                  The model and typed power disagree. Check each appliance’s
+                  watts.{" "}
+                  <button className="link" onClick={() => setCheckPower(false)}>
+                    Confirm displayed watts
+                  </button>
+                </div>
+              )}
+              {blocked && (
+                <div className="reason" role="alert">
+                  Saving paused. These fields do not reflect the new request.
+                  Generate a valid draft or{" "}
+                  <button
+                    className="link"
+                    onClick={() => {
+                      block(false);
+                      say("");
+                      setRetry(false);
+                      note("");
+                    }}
+                  >
+                    Review previous fields manually
+                  </button>
+                  .
+                </div>
+              )}
+              {[edit, ...additional].map((draft, index) => {
+                const update = (k, v) =>
+                  index === 0
+                    ? input(k, v)
+                    : setAdditional((items) =>
+                        items.map((item, i) =>
+                          i === index - 1 ? { ...item, [k]: v } : item,
+                        ),
+                      );
+                return (
+                  <section key={index}>
+                    {additional.length > 0 && (
+                      <h3>
+                        Appliance {index + 1} · {draft.appliance}
+                        {index === 0 && edit.id
+                          ? " (updates existing)"
+                          : " (new)"}
+                      </h3>
                     )}
-                  </label>
-                ))}
-              </div>
+                    <div className="inputs">
+                      {Object.entries(schema.properties).map(([k, r]) => (
+                        <label key={k}>
+                          {{
+                            maxShiftMinutes: "Maximum shift (min, optional)",
+                            powerWatts: "Power (W)",
+                            durationMinutes: "Duration (minutes)",
+                            earliestStart: "Earliest start",
+                            preferredStart: "Preferred start",
+                          }[k] || k}
+                          {r.enum ? (
+                            <select
+                              value={draft[k] ?? ""}
+                              onChange={(e) => update(k, e.target.value)}
+                            >
+                              {r.enum.map((x) => (
+                                <option key={x}>{x}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type={r.pattern ? "time" : "number"}
+                              step={r.pattern ? 900 : r.multipleOf || 1}
+                              value={draft[k] ?? ""}
+                              onChange={(e) =>
+                                update(
+                                  k,
+                                  r.pattern
+                                    ? e.target.value
+                                    : e.target.value === ""
+                                      ? undefined
+                                      : +e.target.value,
+                                )
+                              }
+                            />
+                          )}
+                        </label>
+                      ))}
+                    </div>
+                    {index > 0 && !valid(draft) && (
+                      <p role="alert">
+                        Check this appliance’s power, duration and timing before
+                        saving.
+                      </p>
+                    )}
+                  </section>
+                );
+              })}
               {!valid(
                 Object.fromEntries(
                   Object.keys(schema.properties)
@@ -1198,6 +1384,8 @@ function App() {
               <p>
                 {!mine[0]?.participates &&
                   "This home is opted out. Saving keeps preferred times. Opt in from My schedule. "}
+                {mine.length + additional.length + Number(!edit.id) > 8 &&
+                  "This would exceed the eight-appliance limit. Shorten the request. "}
                 Saving recalculates suggestions and clears this appliance’s
                 previous choice.
               </p>
@@ -1205,6 +1393,10 @@ function App() {
                 <button
                   className="primary"
                   disabled={
+                    blocked ||
+                    checkPower ||
+                    additional.some((item) => !valid(item)) ||
+                    mine.length + additional.length + Number(!edit.id) > 8 ||
                     !!conflict ||
                     !valid(
                       Object.fromEntries(
@@ -1222,12 +1414,14 @@ function App() {
                     );
                     await mutate(
                       "households/" + home + "/appliances",
-                      { job, id: edit.id },
+                      { job, id: edit.id, additional },
                       "PUT",
                     );
                   }}
                 >
-                  Save & plan
+                  {additional.length
+                    ? `Save all ${additional.length + 1} & plan`
+                    : "Save & plan"}
                 </button>
                 <button onClick={() => go(1)}>Cancel</button>
               </div>

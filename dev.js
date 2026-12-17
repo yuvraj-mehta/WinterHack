@@ -1,6 +1,22 @@
 import { mkdirSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 mkdirSync(".local", { recursive: true });
+const enableCodex =
+  process.env.WATT_CODEX !== "0" &&
+  !process.env.INTELLIGENCE &&
+  !process.env.AWS_LAMBDA_FUNCTION_NAME;
+const signedIn =
+  enableCodex &&
+  spawnSync(process.env.WATT_CODEX_BIN || "codex", ["login", "status"], {
+    timeout: 5000,
+    stdio: "ignore",
+  }).status === 0;
+process.env.WATT_CODEX = signedIn ? "1" : "0";
+console.log(
+  signedIn
+    ? "Smart planner uses Codex CLI. AI drafts send routine text to OpenAI."
+    : "Smart planner uses simple rules. Sign in with codex login and restart for AI drafts.",
+);
 const children = [
   "services/intelligence/src/server.js",
   "services/scheduler/src/server.js",

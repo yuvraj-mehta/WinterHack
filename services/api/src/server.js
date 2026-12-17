@@ -1,3 +1,4 @@
+import { splitRoutines } from "../../intelligence/src/routines.js";
 import express from "express";
 import { randomBytes, createHash } from "node:crypto";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
@@ -32,7 +33,9 @@ api.use((req, res, next) => {
 const lambda = new LambdaClient({ maxAttempts: 1 });
 async function invoke(name, input) {
   const fn = process.env[name],
-    signal = AbortSignal.timeout(input.op === "interpret" ? 5000 : 3200);
+    signal = AbortSignal.timeout(
+      input.local ? 95000 : input.op === "interpret" ? 11000 : 3200,
+    );
   if (fn) {
     const r = await lambda.send(
       new InvokeCommand({
@@ -127,6 +130,7 @@ function scope(state, home) {
   if (!home) return state;
   state.home = home;
   state.bedrock = false;
+  state.localModel = false;
   state.jobs = state.jobs.filter((j) => j.home === home);
   const ids = new Set(state.jobs.map((j) => j.id));
   const visible = (obj) =>
@@ -159,11 +163,16 @@ async function compute(d, prior, home) {
       plan,
       storage,
       compute: process.env.SCHEDULER ? "AWS Lambda" : "Local Node",
+      localModel: !home && localEnabled(),
       bedrock: !home && enabled(),
     },
     home,
   );
 }
+const localEnabled = () =>
+  process.env.WATT_CODEX === "1" &&
+  !process.env.INTELLIGENCE &&
+  !process.env.AWS_LAMBDA_FUNCTION_NAME;
 const enabled = () =>
   process.env.AI_ENABLED === "1" &&
   /^[a-f0-9]{64}$/.test(process.env.AI_KEY_HASH || "");
@@ -353,6 +362,11 @@ api.post("/interpret", async (req, res) => {
     return res.sendStatus(400);
   try {
     const paid = !!req.get("X-Demo-Key");
+    const local = req.body.local === true;
+    if (!local && !paid && splitRoutines(text).length !== 1)
+      return res.json({ manual: true, reason: "split" });
+    if (local && (req.home || !localEnabled() || paid))
+      return res.sendStatus(403);
     if (paid) {
       if (
         req.home ||
@@ -362,7 +376,9 @@ api.post("/interpret", async (req, res) => {
         return res.sendStatus(403);
       if (!(await reserveCall())) return res.sendStatus(429);
     }
-    res.json(await invoke("INTELLIGENCE", { op: "interpret", text, paid }));
+    res.json(
+      await invoke("INTELLIGENCE", { op: "interpret", text, paid, local }),
+    );
   } catch {
     res.json({ manual: true });
   }
@@ -456,11 +472,26 @@ async function mutate(req, res, attempt = 0) {
         (!job && jobs.filter((j) => j.home === req.params.id).length >= 8)
       )
         return res.sendStatus(400);
-      const id =
-        job?.id || req.params.id + "-" + randomBytes(4).toString("hex");
-      d.changes[id] = b.job;
-      delete d.locks[id];
-      delete d.pending[id];
+      const extra = b.additional ?? [];
+      if (
+        !Array.isArray(extra) ||
+        extra.length > 2 ||
+        extra.some((a) => !valid(a)) ||
+        jobs.filter((j) => j.home === req.params.id).length +
+          extra.length +
+          Number(!job) >
+          8
+      )
+        return res.sendStatus(400);
+      for (const [index, item] of [b.job, ...extra].entries()) {
+        const id =
+          index === 0 && job
+            ? job.id
+            : req.params.id + "-" + randomBytes(8).toString("hex");
+        d.changes[id] = item;
+        delete d.locks[id];
+        delete d.pending[id];
+      }
     } else {
       if (
         !job ||

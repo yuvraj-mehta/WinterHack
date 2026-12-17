@@ -241,6 +241,36 @@ test("ten different resident approvals share one proposal, expiry requires fresh
   assert.equal(final.plan.metrics.confirmed.peak, 63.231);
   assert.equal(final.jobs.filter((j) => j.decision === "accept").length, 14);
 });
+test("batch adds are atomic and stale approvals after edits fail", async () => {
+  const { geyser } = await import("../packages/fixtures/index.js");
+  const { token, plan } = await (await call("demos", {})).json();
+  const add = (additional) =>
+    call(
+      "households/H2/appliances",
+      { rev: 1, key: "batch", job: geyser, additional },
+      token,
+      "PUT",
+    );
+  assert.equal((await add([{ ...geyser, powerWatts: null }])).status, 400);
+  const added = await (await add([geyser])).json();
+  assert.equal(added.jobs.filter((j) => j.home === "H2").length, 5);
+  assert.equal(
+    (
+      await call(
+        "plans/1/decisions",
+        {
+          rev: 1,
+          key: "stale",
+          action: "accept",
+          id: "H22-0",
+          start: plan.starts["H22-0"],
+        },
+        token,
+      )
+    ).status,
+    409,
+  );
+});
 test("host revokes one invitation or all for a home and preserves unrelated access", async () => {
   const { token } = await (await call("demos", {})).json();
   const invite = async (home, rev = 1) =>
