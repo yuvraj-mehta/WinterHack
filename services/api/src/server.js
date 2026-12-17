@@ -58,6 +58,9 @@ async function invoke(name, input) {
 }
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const fresh = () => ({
+  pending: {},
+  generations: {},
+  revoked: [],
   config: { ...defaults },
   changes: {},
   locks: {},
@@ -96,6 +99,43 @@ function jobsFor(d) {
     decision: d.locks[j.id]?.action,
   }));
 }
+// Only pending, changed slots get a response deadline. Preserve deadlines on unrelated approvals.
+function track(d, state) {
+  const pending = {};
+  const minutes = Math.max(
+    1,
+    Math.min(
+      120,
+      Number.isFinite(Number(process.env.RESPONSE_MINUTES))
+        ? Number(process.env.RESPONSE_MINUTES)
+        : 15,
+    ),
+  );
+  for (const j of state.jobs) {
+    const start = state.plan.starts[j.id];
+    if (j.lock != null || start === slot(j.preferredStart)) continue;
+    const previous = d.pending?.[j.id];
+    pending[j.id] =
+      previous?.start === start
+        ? previous
+        : { start, until: Date.now() + minutes * 60000 };
+  }
+  d.pending = pending;
+  state.pending = pending;
+}
+function scope(state, home) {
+  if (!home) return state;
+  state.home = home;
+  state.bedrock = false;
+  state.jobs = state.jobs.filter((j) => j.home === home);
+  const ids = new Set(state.jobs.map((j) => j.id));
+  const visible = (obj) =>
+    Object.fromEntries(Object.entries(obj).filter(([id]) => ids.has(id)));
+  state.plan.starts = visible(state.plan.starts);
+  state.plan.unresolved = state.plan.unresolved.filter((id) => ids.has(id));
+  state.pending = visible(state.pending);
+  return state;
+}
 async function compute(d, prior, home) {
   const jobs = jobsFor(d),
     config = d.config;
@@ -107,26 +147,22 @@ async function compute(d, prior, home) {
     pinned: d.pinned,
     ...forecast,
   });
-  if (home) {
-    const ids = new Set(jobs.filter((j) => j.home === home).map((j) => j.id));
-    plan.starts = Object.fromEntries(
-      Object.entries(plan.starts).filter(([id]) => ids.has(id)),
-    );
-    plan.unresolved = plan.unresolved.filter((id) => ids.has(id));
-  }
-
-  return {
-    rev: d.rev,
-    scenario: d.epoch || "legacy",
-    config,
+  return scope(
+    {
+      pending: d.pending || {},
+      rev: d.rev,
+      scenario: d.epoch || "legacy",
+      config,
+      home,
+      jobs,
+      forecast,
+      plan,
+      storage,
+      compute: process.env.SCHEDULER ? "AWS Lambda" : "Local Node",
+      bedrock: !home && enabled(),
+    },
     home,
-    jobs: home ? jobs.filter((j) => j.home === home) : jobs,
-    forecast,
-    plan,
-    storage,
-    compute: process.env.SCHEDULER ? "AWS Lambda" : "Local Node",
-    bedrock: !home && enabled(),
-  };
+  );
 }
 const enabled = () =>
   process.env.AI_ENABLED === "1" &&
@@ -175,9 +211,27 @@ api.post("/demos", async (req, res) => {
     rev: 1,
   };
   const state = await compute(d);
+  track(d, state);
   if (!(await save(d))) throw Error();
   res.json({ ...state, token });
 });
+// Process expired rounds on the first poll/read/write after cutoff, even after a restart.
+async function expireRound(d, force = false) {
+  const due = Object.entries(d.pending || {}).filter(
+    ([, v]) => force || v.until <= Date.now(),
+  );
+  if (!due.length) return false;
+  const ids = new Set(due.map(([id]) => id));
+  for (const j of jobsFor(d))
+    if (ids.has(j.id) && j.lock == null)
+      d.locks[j.id] = { action: "expired", start: slot(j.preferredStart) };
+  delete d.pinned;
+  for (const id of ids) delete d.pending[id];
+  d.floor = ++d.rev;
+  const state = await compute(d);
+  track(d, state);
+  return state;
+}
 api.use(async (req, res, next) => {
   const token = req.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
   const d = token && (await read(hash(token)));
@@ -186,6 +240,8 @@ api.use(async (req, res, next) => {
     const parent = await read(d.parent);
     if (
       !parent ||
+      parent.revoked?.includes(d.id) ||
+      (parent.generations?.[d.home] ?? 0) !== (d.generation ?? 0) ||
       parent.ttl < Date.now() / 1000 ||
       d.epoch !== (parent.epoch || "legacy")
     )
@@ -207,6 +263,22 @@ api.use(async (req, res, next) => {
     req.home = d.home;
     req.demo = parent;
   } else req.demo = d;
+  const session = req.demo;
+  if (
+    !session.pending ||
+    Object.values(session.pending).some((item) => item.until <= Date.now())
+  ) {
+    const before = session.rev;
+    if (!session.pending) {
+      session.floor = ++session.rev;
+      track(session, await compute(session));
+    } else await expireRound(session);
+    if (!(await save(session, before))) {
+      const latest = await read(session.id);
+      if (!latest || latest.epoch !== session.epoch) return res.sendStatus(409);
+      req.demo = latest;
+    }
+  }
   next();
 });
 api.get("/revision", (req, res) => res.json({ rev: req.demo.rev }));
@@ -221,13 +293,14 @@ api.post("/invites", async (req, res) => {
       id: hash(code),
       rev: 1,
       parent: d.id,
+      generation: d.generations?.[home] ?? 0,
       ttl: d.ttl,
       epoch: d.epoch || "legacy",
       home,
     }))
   )
     throw Error();
-  res.json({ code });
+  res.json({ code, linkId: hash(code) });
 });
 api.post("/alternatives", async (req, res) => {
   const jobs = jobsFor(req.demo),
@@ -298,7 +371,7 @@ api.post("/simulations", async (req, res) => {
   if (!settings(req.body)) return res.sendStatus(400);
   res.json(await compute({ ...fresh(), config: req.body }));
 });
-async function mutate(req, res) {
+async function mutate(req, res, attempt = 0) {
   const d = req.demo,
     b = req.body || {},
     before = d.rev;
@@ -312,7 +385,47 @@ async function mutate(req, res) {
       : res.sendStatus(409);
   let prior, pinned;
   const receipts = d.receipts;
-  if (b.rev !== before) return res.sendStatus(409);
+  const accepting =
+    req.path === "/plans/" + b.rev + "/decisions" &&
+    b.action === "accept" &&
+    Number.isInteger(b.rev);
+  // Only an unbroken sequence of exact approvals can share a proposal.
+  if (
+    b.rev !== before &&
+    !(accepting && d.pinned && b.rev >= (d.floor ?? 1) && b.rev < before)
+  )
+    return res.sendStatus(409);
+  if (req.path === "/invites/revoke") {
+    if (!jobsFor(d).some((j) => j.home === b.home)) return res.sendStatus(400);
+    if (b.linkId != null) {
+      if (!/^[a-f0-9]{64}$/.test(b.linkId)) return res.sendStatus(400);
+      const link = await read(b.linkId);
+      if (
+        !link ||
+        link.home !== b.home ||
+        link.parent !== d.id ||
+        link.epoch !== (d.epoch || "legacy")
+      )
+        return res.sendStatus(400);
+      d.revoked ??= [];
+      if (d.revoked.length >= 500) return res.sendStatus(409);
+      d.revoked.push(link.id);
+    } else {
+      d.generations ??= {};
+      d.generations[b.home] = (d.generations[b.home] ?? 0) + 1;
+    }
+    d.floor = ++d.rev;
+    d.receipts = [...receipts.slice(-49), { key: b.key, signature }];
+    if (!(await save(d, before))) return res.sendStatus(409);
+    return res.json(await compute(d));
+  }
+  if (req.path === "/round/close") {
+    const state = await expireRound(d, true);
+    if (!state) return res.sendStatus(409);
+    d.receipts = [...receipts.slice(-49), { key: b.key, signature }];
+    if (!(await save(d, before))) return res.sendStatus(409);
+    return res.json(state);
+  }
   if (req.path === "/demos/reset") Object.assign(d, fresh());
   else if (req.path === "/plans") {
     if (!settings(b.config)) return res.sendStatus(400);
@@ -347,10 +460,11 @@ async function mutate(req, res) {
         job?.id || req.params.id + "-" + randomBytes(4).toString("hex");
       d.changes[id] = b.job;
       delete d.locks[id];
+      delete d.pending[id];
     } else {
       if (
         !job ||
-        Number(req.params.id) !== before ||
+        Number(req.params.id) !== b.rev ||
         !["accept", "keep", "unlock", "choose"].includes(b.action) ||
         job.flexibility === "essential" ||
         !job.participates
@@ -360,7 +474,10 @@ async function mutate(req, res) {
       else {
         if (job.lock != null) return res.sendStatus(409);
         if (b.action === "accept" || b.action === "choose") {
-          const { plan, forecast } = await compute(d);
+          const { plan, forecast } =
+            d.pinned && accepting
+              ? { plan: { starts: d.pinned, feasible: true, unresolved: [] } }
+              : await compute(d);
           prior = forecast;
           if (b.start === plan.starts[b.id] && plan.feasible)
             pinned = plan.starts;
@@ -389,8 +506,27 @@ async function mutate(req, res) {
   else delete d.pinned;
   d.rev++;
   d.receipts = [...receipts.slice(-49), { key: b.key, signature }];
-  const state = await compute(d, prior, req.home);
-  if (!(await save(d, before))) return res.sendStatus(409);
+  if (!accepting || !pinned) d.floor = d.rev;
+  const state = await compute(d, prior);
+  track(d, state);
+  if (!(await save(d, before))) {
+    if (!accepting || attempt >= 12) return res.sendStatus(409);
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.random() * Math.min(250, 20 * 2 ** attempt)),
+    );
+    const latest = await read(d.id);
+    if (
+      !latest ||
+      latest.epoch !== d.epoch ||
+      latest.ttl < Date.now() / 1000 ||
+      Object.values(latest.pending || {}).some(
+        (item) => item.until <= Date.now(),
+      )
+    )
+      return res.sendStatus(409);
+    req.demo = latest;
+    return mutate(req, res, attempt + 1);
+  }
   console.log(
     JSON.stringify({
       revision: d.rev,
@@ -399,13 +535,21 @@ async function mutate(req, res) {
       feasible: state.plan.feasible,
     }),
   );
-  res.json(state);
+  res.json(scope(state, req.home));
 }
+const write = (req, res) => mutate(req, res);
 api.post(
-  ["/consent", "/plans", "/demos/reset", "/plans/:id/decisions"],
-  mutate,
+  [
+    "/invites/revoke",
+    "/round/close",
+    "/consent",
+    "/plans",
+    "/demos/reset",
+    "/plans/:id/decisions",
+  ],
+  write,
 );
-api.put("/households/:id/appliances", mutate);
+api.put("/households/:id/appliances", write);
 app.use((err, req, res, next) => {
   res
     .status(err.status || 503)

@@ -318,7 +318,13 @@ function App() {
   const { jobs, plan, forecast, config: c } = s;
   const mine = jobs.filter((j) => j.home === home),
     metrics = plan.metrics;
-  const chosen = jobs.filter((j) => j.lock != null).length;
+  const chosen = jobs.filter(
+    (j) => j.lock != null && j.decision !== "expired",
+  ).length;
+  const outstanding = Object.entries(s.pending || {}).sort(
+    (a, b) => a[1].until - b[1].until,
+  );
+  const expiredCount = jobs.filter((j) => j.decision === "expired").length;
   const title = [
     "Your energy plan",
     "My appliances",
@@ -403,13 +409,17 @@ function App() {
                     ? "Essential"
                     : fixed
                       ? "Fixed"
-                      : j.decision === "keep"
-                        ? "Kept"
-                        : j.decision
-                          ? "Accepted"
-                          : missing
-                            ? "Unresolved"
-                            : "Suggested"}
+                      : j.decision === "expired"
+                        ? "Expired · preferred"
+                        : j.decision === "keep"
+                          ? "Kept"
+                          : j.decision
+                            ? "Accepted"
+                            : missing
+                              ? "Unresolved"
+                              : start === slot(j.preferredStart)
+                                ? "No shift needed"
+                                : "Suggested"}
                 </em>
               </div>
               {start !== slot(j.preferredStart) && (
@@ -418,6 +428,18 @@ function App() {
                   {Math.abs(start - slot(j.preferredStart)) * 15} min{" "}
                   {start < slot(j.preferredStart) ? "earlier" : "later"} ·{" "}
                   {j.powerWatts / 1000} kW shifted
+                </p>
+              )}
+              {s.pending?.[j.id] && (
+                <p>
+                  Reply by{" "}
+                  {new Date(s.pending[j.id].until).toLocaleTimeString("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  })}{" "}
+                  IST or keep {j.preferredStart} automatically.
                 </p>
               )}
               {s.home && !fixed && !j.decision && !missing && (
@@ -429,7 +451,11 @@ function App() {
                   <p>
                     {start === slot(j.preferredStart)
                       ? "Your preferred start fits this proposal."
-                      : "This shifts your run away from competing demand."}{" "}
+                      : afterPeak(j, plan, start) > metrics.confirmed.peak
+                        ? "This move alone raises demand. Wait for other homes to respond or compare alternatives."
+                        : afterPeak(j, plan, start) === metrics.confirmed.peak
+                          ? "The peak stays the same until more households respond."
+                          : "This shift reduces the building peak."}{" "}
                     With your approval alone, the saved building peak goes from{" "}
                     {fmt(metrics.confirmed.peak)} to{" "}
                     {fmt(afterPeak(j, plan, start))} kW.
@@ -467,13 +493,19 @@ function App() {
                       >
                         Compare times
                       </button>
-                      {!missing && (
+                      {!missing && start !== slot(j.preferredStart) && (
                         <button
                           className="blue"
                           onClick={() => decide("accept")}
                         >
                           <Check /> Accept
                         </button>
+                      )}
+                      {!missing && start === slot(j.preferredStart) && (
+                        <p>
+                          Your usual time fits. Keep it to lock this slot, or
+                          leave it available for later requests.
+                        </p>
                       )}
                       <button onClick={() => decide("keep")}>
                         Keep {j.preferredStart}
@@ -656,6 +688,57 @@ function App() {
                     go(1);
                   }}
                 />
+                <section className="panel mt-5">
+                  <h2>Resident responses</h2>
+                  <p>
+                    {chosen} decisions · {expiredCount} expired ·{" "}
+                    {outstanding.length} pending
+                  </p>
+                  <p>
+                    {Math.max(0, metrics.confirmed.peak - plan.target).toFixed(
+                      3,
+                    )}{" "}
+                    kW above target · Silent homes keep their preferred time.
+                  </p>
+                  {outstanding.length > 0 && (
+                    <>
+                      <p>
+                        Next cutoff{" "}
+                        {new Date(outstanding[0][1].until).toLocaleTimeString(
+                          "en-IN",
+                          { timeZone: "Asia/Kolkata" },
+                        )}{" "}
+                        IST. Replacement shifts require approval.
+                      </p>
+                      <div className="actions">
+                        {outstanding.map(([id, item]) => (
+                          <button
+                            key={id}
+                            onClick={() => {
+                              select(id.split("-")[0]);
+                              go(1);
+                            }}
+                          >
+                            {id.split("-")[0]} · {clock(item.start)}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        className="link mt-4"
+                        onClick={() => {
+                          if (
+                            confirm(
+                              "End this round? Unanswered shifts will stay at preferred times. Other homes may receive new requests.",
+                            )
+                          )
+                            mutate("round/close");
+                        }}
+                      >
+                        Close round & replan
+                      </button>
+                    </>
+                  )}
+                </section>
                 <button className="note" onClick={() => go(2)}>
                   <ShieldCheck />
                   {chosen} {s.home ? "home" : "society"} choices · {s.storage} ·
@@ -702,34 +785,72 @@ function App() {
               <section className="panel mt-5">
                 <h2>Invite {home}</h2>
                 <p>
-                  Operator view · This private link lets one household manage
-                  its routines until the scenario changes or expires. Use a
-                  separate browser.
+                  Operator view · Anyone with this private link can manage this
+                  household’s synthetic routines until the scenario changes or
+                  expires. Use a separate browser.
                 </p>
                 <button
                   className="link"
                   onClick={() =>
-                    perform(async () =>
-                      invite(
-                        location.origin +
+                    perform(async () => {
+                      const { code, linkId } = await request("invites", {
+                        home,
+                        rev: s.rev,
+                      });
+                      invite({
+                        url:
+                          location.origin +
                           location.pathname +
                           "#resident=" +
-                          (await request("invites", { home, rev: s.rev })).code,
-                      ),
-                    )
+                          code,
+                        linkId,
+                        home,
+                      });
+                    })
                   }
                 >
                   Create resident link
                 </button>
-                {link && (
-                  <input
-                    aria-label="Resident link"
-                    readOnly
-                    style={{ width: "100%" }}
-                    value={link}
-                    onFocus={(e) => e.target.select()}
-                  />
+                {link && link.home === home && (
+                  <>
+                    <input
+                      aria-label="Resident link"
+                      readOnly
+                      style={{ width: "100%" }}
+                      value={link.url}
+                      onFocus={(e) => e.target.select()}
+                    />
+                    <button
+                      className="link"
+                      onClick={() => {
+                        if (
+                          confirm(
+                            "Revoke this link? Saved decisions will remain.",
+                          )
+                        )
+                          mutate("invites/revoke", {
+                            home,
+                            linkId: link.linkId,
+                          });
+                      }}
+                    >
+                      Revoke this link
+                    </button>
+                  </>
                 )}
+                <button
+                  className="link"
+                  onClick={() => {
+                    if (
+                      confirm(
+                        "End access for every current " + home + " invitation?",
+                      )
+                    )
+                      mutate("invites/revoke", { home });
+                  }}
+                >
+                  Revoke all {home} links
+                </button>
               </section>
               <Windows
                 state={s}
@@ -763,7 +884,9 @@ function App() {
                       {j.preferredStart} → {clock(plan.starts[j.id])}
                     </span>
                     {j.decision
-                      ? "Saved"
+                      ? j.decision === "expired"
+                        ? "Expired"
+                        : "Saved"
                       : plan.unresolved.includes(j.id)
                         ? "Unresolved"
                         : j.flexibility === "essential" || !j.participates

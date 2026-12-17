@@ -72,4 +72,30 @@ test("isolated API handles outage, expiry and shared quota without external call
   const d = await read(hash(token));
   await save({ ...d, rev: 3, ttl: 1 }, 2);
   assert.equal((await api("state")).status, 401);
+  const fresh = await (await api("demos", { access: "test-host" })).json();
+  token = fresh.token;
+  const first = Object.keys(fresh.pending)[0];
+  const clock = Date.now;
+  t.mock.method(Date, "now", () => clock() + 16 * 60000);
+  const revision = await (await api("revision")).json();
+  assert.equal(revision.rev, 2);
+  const updated = await (await api("state")).json();
+  assert.equal(updated.jobs.find((j) => j.id === first).decision, "expired");
+  assert.equal(
+    updated.plan.metrics.confirmed.peak,
+    fresh.plan.metrics.original.peak,
+  );
+  assert.equal(updated.rev, 2);
+  assert.equal(
+    (
+      await api("plans/1/decisions", {
+        rev: 1,
+        key: "late",
+        action: "accept",
+        id: first,
+        start: fresh.plan.starts[first],
+      })
+    ).status,
+    409,
+  );
 });

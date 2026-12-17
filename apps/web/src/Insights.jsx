@@ -44,8 +44,9 @@ export function Windows({ state: { jobs, plan, config }, choose }) {
         />
       </div>
       <p>
-        {plan.target} kW target · {jobs.filter((j) => j.decision).length} saved
-        decisions ·{" "}
+        {plan.target} kW target ·{" "}
+        {jobs.filter((j) => j.decision && j.decision !== "expired").length}{" "}
+        saved decisions ·{" "}
         {
           jobs.filter(
             (j) =>

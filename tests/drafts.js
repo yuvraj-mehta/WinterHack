@@ -15,7 +15,7 @@ try {
   await g.getByLabel("Power (W)").fill("1750");
   await h.getByLabel("Household").selectOption("H20");
   await click(h, "Overview");
-  await click(h, "Accept");
+  await click(h, "Keep 07:00");
   await g.getByText(/updated by another session/).waitFor();
   assert.equal(await g.getByLabel("Power (W)").inputValue(), "1750");
   await h.getByLabel("Household").selectOption("H2");

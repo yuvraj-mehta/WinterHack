@@ -18,8 +18,8 @@ try {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
-    await click("Accept");
-    await p.getByText("Accepted", { exact: true }).first().waitFor();
+    await click("Keep 07:00");
+    await p.getByText("Kept", { exact: true }).first().waitFor();
     await p.reload();
     await click("Reconsider");
     await click("Edit Geyser");
@@ -53,8 +53,8 @@ try {
     await p.getByLabel(/Maximum shift/).fill("0");
     await click("Save & plan");
     await p.getByText("My schedule").waitFor();
-    await click("Accept");
-    await p.getByText("Accepted", { exact: true }).waitFor();
+    await click("Keep 07:00");
+    await p.getByText("Kept", { exact: true }).waitFor();
     await fits();
     console.log(width, "passed");
   }

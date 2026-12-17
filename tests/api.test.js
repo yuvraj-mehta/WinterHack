@@ -47,15 +47,15 @@ test("session boundaries, stale decisions, invalid input and reset", async () =>
       ),
     ),
   );
-  assert.deepEqual(outcomes.map((r) => r.status).sort(), [200, 409]);
+  assert.deepEqual(outcomes.map((r) => r.status).sort(), [200, 200]);
   assert.equal(
     (await (await call("state", undefined, other.token)).json()).rev,
     1,
   );
   const saved = await (await call("state", undefined, token)).json();
-  assert.equal(saved.jobs.filter((j) => j.decision).length, 1);
+  assert.equal(saved.jobs.filter((j) => j.decision).length, 2);
   assert.equal(
-    (await (await call("demos/reset", { rev: 3, key: "reset" }, token)).json())
+    (await (await call("demos/reset", { rev: 4, key: "reset" }, token)).json())
       .config.size,
     48,
   );
@@ -162,4 +162,105 @@ test("approval preserves every pending time across a fresh read", async () => {
     after.jobs.find((j) => j.id === job.id).lock,
     plan.starts[job.id],
   );
+});
+test("ten different resident approvals share one proposal, expiry requires fresh consent", async () => {
+  const { token, plan, pending } = await (await call("demos", {})).json();
+  const ids = Object.keys(pending);
+  assert.equal(ids.length, 14);
+  const actions = await Promise.all(
+    ids
+      .filter((id) => id !== "H22-0")
+      .map(async (id) => {
+        const { code } = await (
+          await call("invites", { home: id.split("-")[0], rev: 1 }, token)
+        ).json();
+        return async () =>
+          call(
+            "plans/1/decisions",
+            {
+              id,
+              start: plan.starts[id],
+              key: "save-" + id,
+              action: "accept",
+              rev: 1,
+            },
+            code,
+          );
+      }),
+  );
+  const results = await Promise.all(actions.slice(0, 10).map((a) => a()));
+  assert.deepEqual(
+    results.map((r) => r.status),
+    Array(10).fill(200),
+  );
+  for (const a of actions.slice(10)) assert.equal((await a()).status, 200);
+  assert.equal((await actions[0]()).status, 200);
+  const read = async () => (await call("state", undefined, token)).json();
+  const before = await read();
+  assert.equal(before.rev, 14);
+  assert.deepEqual(Object.keys(before.pending), ["H22-0"]);
+  const guest = await (
+    await call("invites", { rev: 14, home: "H22" }, token)
+  ).json();
+  const end = { rev: 14, key: "end" };
+  assert.equal((await call("round/close", end, guest.code)).status, 403);
+  const after = await (await call("round/close", end, token)).json();
+  assert.equal(after.jobs.find((j) => j.id === "H22-0").decision, "expired");
+  assert.deepEqual(Object.keys(after.pending), ["H17-0"]);
+  assert.equal(
+    after.plan.metrics.confirmed.peak,
+    before.plan.metrics.confirmed.peak,
+  );
+  assert.equal(
+    (
+      await call(
+        "plans/14/decisions",
+        { rev: 14, key: "late", id: "H22-0", action: "accept", start: 29 },
+        guest.code,
+      )
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await call(
+        "plans/15/decisions",
+        {
+          rev: 15,
+          key: "replacement",
+          id: "H17-0",
+          action: "accept",
+          start: 29,
+        },
+        token,
+      )
+    ).status,
+    200,
+  );
+  const final = await read();
+  assert.equal(final.plan.metrics.confirmed.peak, 63.231);
+  assert.equal(final.jobs.filter((j) => j.decision === "accept").length, 14);
+});
+test("host revokes one invitation or all for a home and preserves unrelated access", async () => {
+  const { token } = await (await call("demos", {})).json();
+  const invite = async (home, rev = 1) =>
+    (await call("invites", { home, rev }, token)).json();
+  const a = await invite("H2"),
+    b = await invite("H2"),
+    c = await invite("H3");
+  const check = async (guest) =>
+    (await call("state", undefined, guest.code)).status;
+  const revoke = { rev: 1, key: "one", linkId: a.linkId, home: "H2" };
+  assert.equal((await call("invites/revoke", revoke, a.code)).status, 403);
+  assert.equal((await call("invites/revoke", revoke, token)).status, 200);
+  assert.equal(await check(a), 401);
+  assert.equal(await check(b), 200);
+  assert.equal(
+    (await call("invites/revoke", { home: "H2", key: "all", rev: 2 }, token))
+      .status,
+    200,
+  );
+  assert.equal(await check(b), 401);
+  assert.equal(await check(c), 200);
+  assert.equal(await check(await invite("H2", 3)), 200);
 });

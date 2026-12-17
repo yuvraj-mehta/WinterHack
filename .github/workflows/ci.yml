@@ -19,3 +19,4 @@ jobs:
           node tests/admission.js
           node tests/drafts.js
           node tests/pilot.js
+          node tests/round.js
