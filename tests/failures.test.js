@@ -76,7 +76,8 @@ test("isolated API handles outage, expiry and shared quota without external call
   token = fresh.token;
   const first = Object.keys(fresh.pending)[0];
   const clock = Date.now;
-  t.mock.method(Date, "now", () => clock() + 16 * 60000);
+  let advance = 16 * 60000;
+  t.mock.method(Date, "now", () => clock() + advance);
   const revision = await (await api("revision")).json();
   assert.equal(revision.rev, 2);
   const updated = await (await api("state")).json();
@@ -96,6 +97,15 @@ test("isolated API handles outage, expiry and shared quota without external call
         start: fresh.plan.starts[first],
       })
     ).status,
+    409,
+  );
+  advance = fresh.day.freeze - clock() + 1000;
+  const closed = await (await api("state")).json();
+  assert.equal(closed.closed, true);
+  assert.deepEqual(closed.pending, {});
+  assert.equal(
+    (await api("consent", { ...payload, rev: closed.rev, key: "postcutoff" }))
+      .status,
     409,
   );
 });

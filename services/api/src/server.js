@@ -60,7 +60,11 @@ async function invoke(name, input) {
   return r.json();
 }
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+import { nextDay, risk } from "./day.js";
 const fresh = () => ({
+  day: nextDay(),
+  backup: {},
+  closed: false,
   pending: {},
   generations: {},
   revoked: [],
@@ -99,6 +103,8 @@ function jobsFor(d) {
     participates: d.consent?.[j.home] ?? j.participates,
     debt: debt.get(j.home) || 0,
     lock: d.locks[j.id]?.start ?? null,
+    backup: !!d.backup?.[j.id],
+    reconfirmed: !!d.locks[j.id]?.reconfirmed,
     decision: d.locks[j.id]?.action,
   }));
 }
@@ -116,13 +122,16 @@ function track(d, state) {
   );
   for (const j of state.jobs) {
     const start = state.plan.starts[j.id];
-    if (j.lock != null || start === slot(j.preferredStart)) continue;
+    if (d.closed || j.lock != null || start === slot(j.preferredStart))
+      continue;
     const previous = d.pending?.[j.id];
     pending[j.id] =
       previous?.start === start
         ? previous
         : { start, until: Date.now() + minutes * 60000 };
   }
+  for (const item of Object.values(pending))
+    item.until = Math.min(item.until, d.day.freeze);
   d.pending = pending;
   state.pending = pending;
 }
@@ -153,6 +162,9 @@ async function compute(d, prior, home) {
   });
   return scope(
     {
+      day: d.day,
+      closed: !!d.closed,
+      risk: risk(jobs, plan, config),
       pending: d.pending || {},
       rev: d.rev,
       scenario: d.epoch || "legacy",
@@ -219,6 +231,7 @@ api.post("/demos", async (req, res) => {
     ttl: Math.floor(Date.now() / 1000) + 86400,
     rev: 1,
   };
+  d.day.freeze = Math.min(d.day.freeze, d.ttl * 1000 - 60000);
   const state = await compute(d);
   track(d, state);
   if (!(await save(d))) throw Error();
@@ -273,12 +286,34 @@ api.use(async (req, res, next) => {
     req.demo = parent;
   } else req.demo = d;
   const session = req.demo;
+  const legacy = !session.day;
+  if (legacy) {
+    session.day = nextDay();
+    session.day.freeze = Math.min(
+      session.day.freeze,
+      session.ttl * 1000 - 60000,
+    );
+  }
+  const freeze = !session.closed && Date.now() >= session.day.freeze;
   if (
+    freeze ||
+    legacy ||
     !session.pending ||
     Object.values(session.pending).some((item) => item.until <= Date.now())
   ) {
     const before = session.rev;
-    if (!session.pending) {
+    if (freeze) {
+      for (const j of jobsFor(session))
+        if (j.participates && j.lock == null && j.flexibility !== "essential")
+          session.locks[j.id] = {
+            action: session.pending?.[j.id] ? "expired" : "fixed",
+            start: slot(j.preferredStart),
+          };
+      session.pending = {};
+      session.closed = true;
+      delete session.pinned;
+      session.floor = ++session.rev;
+    } else if (legacy || !session.pending) {
       session.floor = ++session.rev;
       track(session, await compute(session));
     } else await expireRound(session);
@@ -411,6 +446,11 @@ async function mutate(req, res, attempt = 0) {
     !(accepting && d.pinned && b.rev >= (d.floor ?? 1) && b.rev < before)
   )
     return res.sendStatus(409);
+  if (
+    (d.closed || Date.now() >= d.day.freeze) &&
+    !["/plans", "/demos/reset", "/invites/revoke"].includes(req.path)
+  )
+    return res.sendStatus(409);
   if (req.path === "/invites/revoke") {
     if (!jobsFor(d).some((j) => j.home === b.home)) return res.sendStatus(400);
     if (b.linkId != null) {
@@ -461,7 +501,11 @@ async function mutate(req, res, attempt = 0) {
       d.consent ??= {};
       d.consent[b.home] = b.optIn;
       if (!b.optIn)
-        for (const j of jobs) if (j.home === b.home) delete d.locks[j.id];
+        for (const j of jobs)
+          if (j.home === b.home) {
+            delete d.locks[j.id];
+            if (d.backup) delete d.backup[j.id];
+          }
     } else if (req.method === "PUT") {
       if (
         !valid(b.job) ||
@@ -490,18 +534,50 @@ async function mutate(req, res, attempt = 0) {
             : req.params.id + "-" + randomBytes(8).toString("hex");
         d.changes[id] = item;
         delete d.locks[id];
+        if (d.backup) delete d.backup[id];
         delete d.pending[id];
       }
     } else {
       if (
         !job ||
         Number(req.params.id) !== b.rev ||
-        !["accept", "keep", "unlock", "choose"].includes(b.action) ||
+        ![
+          "accept",
+          "keep",
+          "unlock",
+          "choose",
+          "reconfirm",
+          "withdraw",
+          "backup",
+          "ask",
+        ].includes(b.action) ||
         job.flexibility === "essential" ||
         !job.participates
       )
         return res.sendStatus(400);
-      if (b.action === "unlock") delete d.locks[b.id];
+      if (["reconfirm", "withdraw"].includes(b.action)) {
+        if (
+          job.lock == null ||
+          job.lock === slot(job.preferredStart) ||
+          job.lock !== b.start
+        )
+          return res.sendStatus(409);
+        if (b.action === "reconfirm") {
+          d.locks[b.id].reconfirmed = true;
+          pinned = d.pinned;
+        } else {
+          d.locks[b.id] = {
+            action: "withdrawn",
+            start: slot(job.preferredStart),
+          };
+          if (d.backup) delete d.backup[b.id];
+        }
+      } else if (["backup", "ask"].includes(b.action)) {
+        if (job.lock != null) return res.sendStatus(409);
+        d.backup ??= {};
+        d.backup[b.id] = b.action === "backup";
+        pinned = d.pinned;
+      } else if (b.action === "unlock") delete d.locks[b.id];
       else {
         if (job.lock != null) return res.sendStatus(409);
         if (b.action === "accept" || b.action === "choose") {
@@ -533,6 +609,7 @@ async function mutate(req, res, attempt = 0) {
       }
     }
   }
+  d.day.freeze = Math.min(d.day.freeze, d.ttl * 1000 - 60000);
   if (pinned) d.pinned = pinned;
   else delete d.pinned;
   d.rev++;
@@ -548,6 +625,8 @@ async function mutate(req, res, attempt = 0) {
     const latest = await read(d.id);
     if (
       !latest ||
+      latest.closed ||
+      Date.now() >= latest.day.freeze ||
       latest.epoch !== d.epoch ||
       latest.ttl < Date.now() / 1000 ||
       Object.values(latest.pending || {}).some(

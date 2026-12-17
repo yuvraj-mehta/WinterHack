@@ -29,7 +29,7 @@ export function verify(base, jobs, starts, load, limit) {
   return rebuilt.every((v) => v <= limit);
 }
 export function schedule({ base, jobs, config, evaluation, compare, pinned }) {
-  const reserve = evaluation?.reserveWatts || 0,
+  const reserve = (evaluation?.reserveWatts || 0) + (config.buffer || 0) * 1000,
     limit = Math.max(0, config.limit * 1000 - reserve);
   if (compare) {
     const j = jobs.find((j) => j.id === compare);
@@ -125,6 +125,7 @@ export function schedule({ base, jobs, config, evaluation, compare, pinned }) {
   const householdOrder = [...pending];
   pending.sort(
     (a, b) =>
+      Number(!!b.backup) - Number(!!a.backup) ||
       slack(a) - slack(b) ||
       a.priority.localeCompare(b.priority) ||
       (b.debt || 0) - (a.debt || 0) ||
@@ -285,6 +286,7 @@ export function schedule({ base, jobs, config, evaluation, compare, pinned }) {
       .map((j) => j.id);
     choices.push(refine(stable));
   }
+  const backupMoves=(x)=>pending.filter(j=>j.backup&&x.starts[j.id]!==slot(j.preferredStart)).length;
   best = choices.sort(
     (a, b) =>
       violations(a.load) - violations(b.load) ||
@@ -292,6 +294,7 @@ export function schedule({ base, jobs, config, evaluation, compare, pinned }) {
       a.unresolved.length - b.unresolved.length ||
       a.shift - b.shift ||
       a.worst - b.worst ||
+      backupMoves(b)-backupMoves(a)||
       a.moved - b.moved,
   )[0];
   // A previously feasible proposal stays intact on an exact approval.

@@ -58,6 +58,7 @@ export const settings = ajv.compile({
     size: { enum: [6, 48, 500] },
     temperature: { type: "integer", minimum: -5, maximum: 25 },
     limit: { type: "integer", minimum: 1, maximum: 2000 },
+    buffer: { type: "integer", minimum: 0, maximum: 10 },
     participation: { type: "integer", minimum: 0, maximum: 100 },
     seed: { type: "integer", minimum: 0, maximum: 100000 },
   },

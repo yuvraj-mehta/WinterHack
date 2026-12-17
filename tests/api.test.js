@@ -294,3 +294,23 @@ test("host revokes one invitation or all for a home and preserves unrelated acce
   assert.equal(await check(c), 200);
   assert.equal(await check(await invite("H2", 3)), 200);
 });
+test("reconfirm and withdraw use the approved slot and keep other approvals", async () => {
+  const { token, pending } = await (await call("demos", {})).json();
+  const [a, b] = Object.keys(pending);
+  const send = async (id, action, rev, start = pending[id].start) =>
+    call(
+      "plans/" + rev + "/decisions",
+      { rev, id, start, action, key: crypto.randomUUID() },
+      token,
+    );
+  assert.equal((await send(a, "accept", 1)).status, 200);
+  assert.equal((await send(b, "accept", 2)).status, 200);
+  assert.equal((await send(a, "reconfirm", 3, 0)).status, 409);
+  const yes = await (await send(a, "reconfirm", 3)).json();
+  assert.equal(yes.risk.confirmed, 1);
+  const next = await (await send(a, "withdraw", 4)).json();
+  assert.equal(next.jobs.find((j) => j.id === a).decision, "withdrawn");
+  assert.equal(next.jobs.find((j) => j.id === b).lock, pending[b].start);
+  assert.equal(next.risk.shifted, 1);
+  assert.equal(next.risk.confirmed, 0);
+});

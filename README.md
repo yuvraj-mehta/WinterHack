@@ -83,6 +83,12 @@ Try “Run my geyser for 30 minutes by 7:30 am and washing machine for 60 minute
 
 Run `pnpm test:codex` against the running app to exercise five synthetic prompts in Chrome with live Codex inference. Run `node tests/codex-edge.js` separately for eight more live checks. Both use your signed-in allowance. Provider failures keep previous fields available for explicit review. Only operators have access to either model. Confirm wattages if the parser and model disagree.
 
+## Day-ahead commitments
+
+Each synthetic sandbox plans the next IST calendar day. From 23:00 IST it uses the following day to leave time for replies. The inbox shows the date and the cutoff, normally 23:30 IST the preceding evening and always before session expiry. After cutoff, unanswered shifts stay at preferred times. Start a new scenario for another date. Alerts require permission and an open tab. Background throttling can delay them. No push service or device control is involved.
+
+Keep a slot fixed, remain available to be asked, or volunteer as a backup. The scheduler favors volunteers between comparable proposals. Every shift still needs consent. Reconfirm or withdraw a commitment to trigger a new projection. The operator sees the highest projected peak if up to one or two agreed shifts revert to their normal times. Choose an extra 0–10 kW buffer in Simulator for a more conservative planning target. A buffer cannot guarantee compliance.
+
 ## Response rounds
 
 In a fresh 48-home scenario, open Overview and scroll to Resident responses. Each proposed change gets a 15-minute response window. To rehearse a missed cutoff, select **Close round & replan**. Silent residents retain preferred times, existing approvals stay fixed and new proposals require consent. Watch the gap above target based on saved decisions. Run `node tests/round.js` for mobile and desktop checks.

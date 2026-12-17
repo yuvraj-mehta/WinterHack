@@ -20,5 +20,6 @@ jobs:
           node tests/drafts.js
           node tests/pilot.js
           node tests/round.js
+          node tests/day.js
           node tests/recovery.js
           node tests/staging.js

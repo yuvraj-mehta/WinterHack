@@ -31,7 +31,7 @@ export async function run(
       "Apply scenario",
     ])
       await click(host, action);
-    await host.getByText("Saved peak · 18 kW").waitFor();
+    await host.getByText("Projected peak · 18 kW").waitFor();
   };
   const choice = async (i, accept = true) => {
     await home(i);
@@ -90,14 +90,14 @@ export async function run(
       );
     await m.setViewportSize({ width: 1400, height: 1010 });
     await m.goto("http://127.0.0.1:5173");
-    await m.getByText("Saved peak · 12 kW").waitFor();
+    await m.getByText("Projected peak · 12 kW").waitFor();
     return m;
   }
   await guest.setViewportSize({ width: 420, height: 1010 });
   await host.route("**/revision", (route) =>
     route.fulfill({ json: { rev: 5 } }),
   );
-  await guest.getByText("Saved peak · 12 kW").waitFor();
+  await guest.getByText("Projected peak · 12 kW").waitFor();
   await scene(
     guest,
     "In her own session, the fifth resident checks what a thirty minute shift means for her neighbours.",
@@ -127,11 +127,11 @@ export async function run(
     async () => {
       await guest.evaluate(() => scrollTo(0, 0));
       await click(guest, "Accept");
-      await guest.getByText("Saved peak · 10 kW").waitFor();
+      await guest.getByText("Projected peak · 10 kW").waitFor();
     },
     monitor,
   );
-  await monitor.getByText("Saved peak · 10 kW").waitFor({ timeout: 21000 });
+  await monitor.getByText("Projected peak · 10 kW").waitFor({ timeout: 21000 });
   await monitor.close();
   assert.equal(keys.length, 2);
   assert.equal(keys[0], keys[1]);
@@ -146,7 +146,7 @@ export async function run(
       await click(host, "Keep 07:00");
       assert.equal((await response).status(), 409);
       await host.getByText(/This plan changed/).waitFor();
-      await host.getByText("Saved peak · 10 kW").waitFor();
+      await host.getByText("Projected peak · 10 kW").waitFor();
     },
   );
   await host.unroute("**/revision");
@@ -224,12 +224,12 @@ export async function run(
     "Four voluntary changes. All six heating runs scheduled by seven thirty. The same energy, with a saved peak of ten kilowatts.",
     async () => {
       await choice(5);
-      await host.getByText("Saved peak · 10 kW").waitFor();
+      await host.getByText("Projected peak · 10 kW").waitFor();
     },
   );
   host.once("dialog", (d) => d.accept());
   await click(host, "Reset demo");
-  await host.getByText("Saved peak · 85.2 kW").waitFor();
+  await host.getByText("Projected peak · 85.2 kW").waitFor();
   // Seed only the approvals, then show the real expiry and replacement live.
   const api = dynamo ? "http://127.0.0.1:4010" : "http://127.0.0.1:4000";
   const auth = (
@@ -289,7 +289,7 @@ export async function run(
     "Home seventeen gets a new request. Only after they agree does the saved peak reach sixty three point two kilowatts. A plan becomes a promise one household at a time.",
     async () => {
       await click(replacement, "Accept");
-      await host.getByText(/Saved peak · 63.2 kW/).waitFor();
+      await host.getByText(/Projected peak · 63.2 kW/).waitFor();
     },
     host,
   );

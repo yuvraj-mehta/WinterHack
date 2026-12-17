@@ -85,7 +85,9 @@ async function request(
   if (data.token) localStorage.wattToken = data.token;
   return data;
 }
+import { Inbox, Exposure } from "./Day.jsx";
 function App() {
+  const [alerts, setAlerts] = useState(false);
   const [retry, setRetry] = useState(false),
     [checkPower, setCheckPower] = useState(false);
   const [additional, setAdditional] = useState([]),
@@ -152,7 +154,7 @@ function App() {
       if (live) timer = setTimeout(check, ms * (1 + Math.random() * 0.25));
     }
     async function check() {
-      if (!live || document.hidden || running) return;
+      if (!live || (document.hidden && !alerts) || running) return;
       running = true;
       try {
         if ((await request("revision")).rev !== s.rev) {
@@ -189,7 +191,7 @@ function App() {
       if (!document.hidden) {
         idle = 0;
         schedule(600);
-      } else clearTimeout(timer);
+      } else if (!alerts) clearTimeout(timer);
     }
     document.addEventListener("visibilitychange", visible);
     schedule(3100);
@@ -198,7 +200,7 @@ function App() {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [s, busy, !!edit, expired]);
+  }, [s, busy, !!edit, expired, alerts]);
   async function perform(fn) {
     if (busy) return;
     wait(true);
@@ -358,7 +360,7 @@ function App() {
   }
   const input = (k, v) => setEdit({ ...edit, [k]: v });
   const list = (
-    <section className="panel list">
+    <fieldset disabled={s.closed} className="panel list">
       <div className="flex items-center justify-between">
         <h2>My schedule</h2>
         <button className="link" onClick={() => planner()}>
@@ -427,15 +429,19 @@ function App() {
                       ? "Fixed"
                       : j.decision === "expired"
                         ? "Expired · preferred"
-                        : j.decision === "keep"
-                          ? "Kept"
-                          : j.decision
-                            ? "Accepted"
-                            : missing
-                              ? "Unresolved"
-                              : start === slot(j.preferredStart)
-                                ? "No shift needed"
-                                : "Suggested"}
+                        : j.decision === "withdrawn"
+                          ? "Withdrawn"
+                          : j.decision === "fixed"
+                            ? "Preferred"
+                            : j.decision === "keep"
+                              ? "Kept"
+                              : j.decision
+                                ? "Accepted"
+                                : missing
+                                  ? "Unresolved"
+                                  : start === slot(j.preferredStart)
+                                    ? "No shift needed"
+                                    : "Suggested"}
                 </em>
               </div>
               {start !== slot(j.preferredStart) && (
@@ -491,7 +497,34 @@ function App() {
               {!fixed && (
                 <div className="actions">
                   {j.decision ? (
-                    <button onClick={() => decide("unlock")}>Reconsider</button>
+                    <>
+                      {j.lock !== slot(j.preferredStart) && (
+                        <>
+                          {j.reconfirmed ? (
+                            <strong>Reconfirmed</strong>
+                          ) : (
+                            <button onClick={() => decide("reconfirm")}>
+                              Reconfirm shift
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              if (
+                                confirm(
+                                  "Return to your usual time and request a replacement?",
+                                )
+                              )
+                                decide("withdraw");
+                            }}
+                          >
+                            I can’t make this shift
+                          </button>
+                        </>
+                      )}
+                      <button onClick={() => decide("unlock")}>
+                        Reconsider
+                      </button>
+                    </>
                   ) : (
                     <>
                       <button
@@ -518,10 +551,24 @@ function App() {
                         </button>
                       )}
                       {!missing && start === slot(j.preferredStart) && (
-                        <p>
-                          Your usual time fits. Keep it to lock this slot, or
-                          leave it available for later requests.
-                        </p>
+                        <>
+                          <p>
+                            {j.backup
+                              ? "Backup volunteer · You still approve each change."
+                              : "Ask me first · Your usual time fits. Keep it to lock this slot."}
+                          </p>
+                          {j.maxShiftMinutes !== 0 && (
+                            <button
+                              onClick={() =>
+                                decide(j.backup ? "ask" : "backup")
+                              }
+                            >
+                              {j.backup
+                                ? "Stop volunteering"
+                                : "Available as backup"}
+                            </button>
+                          )}
+                        </>
                       )}
                       <button onClick={() => decide("keep")}>
                         Keep {j.preferredStart}
@@ -560,7 +607,7 @@ function App() {
           </article>
         );
       })}
-    </section>
+    </fieldset>
   );
   return (
     <>
@@ -634,7 +681,7 @@ function App() {
               <span>·</span> Simulated
             </p>
           </div>
-          {!edit && (
+          {!edit && !s.closed && (
             <button className="primary" onClick={() => planner()}>
               <Sparkles />
               Smart planner
@@ -644,6 +691,17 @@ function App() {
         {error && <p role="alert">{error}</p>}
         {busy && <aside role="status">Updating…</aside>}
         <fieldset disabled={busy}>
+          {s.day && (page === 0 || page === 1) && (
+            <Inbox
+              state={s}
+              alerts={alerts}
+              setAlerts={setAlerts}
+              open={(h) => {
+                select(h);
+                go(1);
+              }}
+            />
+          )}
           {!plan.feasible && page !== 3 && (
             <p role="alert">
               {plan.fixedOver
@@ -658,7 +716,9 @@ function App() {
               <div>{list}</div>
               <section className="panel summary">
                 <h2>My building</h2>
-                <strong>Saved peak · {fmt(metrics.confirmed.peak)} kW</strong>
+                <strong>
+                  Projected peak · {fmt(metrics.confirmed.peak)} kW
+                </strong>
                 <p>
                   Target {plan.target} kW · {metrics.confirmed.overMinutes} min
                   over
@@ -678,7 +738,7 @@ function App() {
                 <div className="eyebrow">
                   <Snowflake /> WINTER MORNING <span>•</span> {c.temperature}°C
                 </div>
-                <h2>Saved peak · {fmt(metrics.confirmed.peak)} kW</h2>
+                <h2>Projected peak · {fmt(metrics.confirmed.peak)} kW</h2>
                 <p>
                   {metrics.confirmed.overMinutes} min over {plan.target} kW ·
                   Undecided runs stay at preferred times.
@@ -704,6 +764,7 @@ function App() {
                     go(1);
                   }}
                 />
+                <Exposure state={s} />
                 <section className="panel mt-5">
                   <h2>Resident responses</h2>
                   <p>
@@ -1041,22 +1102,23 @@ function App() {
                   ["temperature", "Morning temperature", -5, 25, "°C"],
                   [
                     "limit",
-                    "Planning limit",
+                    "Building capacity",
                     1,
                     config.size === 6 ? 25 : config.size === 48 ? 150 : 1500,
                     " kW",
                   ],
                   ["participation", "Participation target", 0, 100, "%"],
+                  ["buffer", "Extra contingency buffer", 0, 10, " kW"],
                 ].map(([k, label, min, max, u]) =>
                   config.size === 6 && k === "temperature" ? null : (
                     <label key={k} className="slider">
-                      {label} · {config[k]}
+                      {label} · {config[k] ?? 0}
                       {u}
                       <input
                         type="range"
                         min={min}
                         max={max}
-                        value={config[k]}
+                        value={config[k] ?? 0}
                         onChange={(e) => {
                           change({ ...config, [k]: +e.target.value });
                           see(null);
