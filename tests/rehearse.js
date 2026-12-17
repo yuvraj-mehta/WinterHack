@@ -43,7 +43,7 @@ export async function run(
   await six();
   await scene(
     host,
-    "On a cold Delhi morning, six families need hot water before school and work. Six lit windows mean eighteen kilowatts against a ten kilowatt limit.",
+    "Aanya needs hot water before her school bus leaves. Five neighbours do too. At seven, this Delhi building needs eighteen kilowatts against a ten kilowatt limit.",
   );
   await scene(
     host,
@@ -81,7 +81,9 @@ export async function run(
   await click(host, "Overview");
   const monitor = await openMonitor();
   async function openMonitor() {
-    const m = await browser.newPage({storageState:await host.context().storageState()});
+    const m = await browser.newPage({
+      storageState: await host.context().storageState(),
+    });
     if (dynamo)
       await m.route("**/api/v1/**", (r) =>
         r.continue({ url: r.request().url().replace(":5173/", ":4010/") }),
@@ -228,9 +230,78 @@ export async function run(
   host.once("dialog", (d) => d.accept());
   await click(host, "Reset demo");
   await host.getByText("Saved peak · 85.2 kW").waitFor();
+  // Seed only the approvals, then show the real expiry and replacement live.
+  const api = dynamo ? "http://127.0.0.1:4010" : "http://127.0.0.1:4000";
+  const auth = (
+    await host.context().storageState()
+  ).origins[0].localStorage.find((i) => i.name === "wattToken").value;
+  const send = async (path, data) => {
+    const r = await host.request.fetch(api + "/api/v1/" + path, {
+      headers: { Authorization: "Bearer " + auth },
+      method: data ? "POST" : "GET",
+      data,
+    });
+    assert.equal(r.status(), 200, path);
+    return r.json();
+  };
+  let state = await send("state");
+  for (const id of Object.keys(state.pending).filter((id) => id !== "H22-0")) {
+    state = await send("plans/" + state.rev + "/decisions", {
+      id,
+      rev: state.rev,
+      key: crypto.randomUUID(),
+      action: "accept",
+      start: state.plan.starts[id],
+    });
+  }
+  assert.deepEqual(Object.keys(state.pending), ["H22-0"]);
+  await host.reload();
+  await host.getByText(/13 decisions · 0 expired · 1 pending/).waitFor();
+  const close = host.getByRole("button", { name: "Close round & replan" });
+  await close.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await scene(
+    host,
+    "Now forty eight homes. We seeded thirteen approvals. Home twenty two is silent. Closing early simulates the cutoff. Nobody moves without permission.",
+    async () => {
+      host.once("dialog", (d) => d.accept());
+      await close.click();
+      await host.getByText(/13 decisions · 1 expired · 1 pending/).waitFor();
+    },
+  );
+  const updated = await send("state");
+  assert.equal(
+    updated.plan.metrics.confirmed.peak,
+    state.plan.metrics.confirmed.peak,
+  );
+  assert.deepEqual(Object.keys(updated.pending), ["H17-0"]);
+  const invitation = await send("invites", { home: "H17", rev: updated.rev });
+  const replacement = await open(
+    "http://127.0.0.1:5173/#resident=" + invitation.code,
+  );
+  await replacement.setViewportSize({ width: 420, height: 1010 });
+  await host.evaluate(() => scrollTo(0, 0));
+  await replacement
+    .getByRole("button", { name: "Accept", exact: true })
+    .first()
+    .evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await scene(
+    replacement,
+    "Home seventeen gets a new request. Only after they agree does the saved peak reach sixty three point two kilowatts. A plan becomes a promise one household at a time.",
+    async () => {
+      await click(replacement, "Accept");
+      await host.getByText(/Saved peak · 63.2 kW/).waitFor();
+    },
+    host,
+  );
+  await replacement.close();
   await click(host, "Smart planner");
   await host.locator("textarea").fill("geyser 30 min 6:30 se 7:15 tak");
-  await click(host, "Fill from text");
+  await click(
+    host,
+    (await host.getByText("Use simple rules").count())
+      ? "Use simple rules"
+      : "Fill from text",
+  );
   await host.waitForFunction(
     () => document.querySelectorAll("input[type=time]")[1]?.value === "06:45",
   );

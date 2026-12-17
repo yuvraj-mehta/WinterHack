@@ -63,7 +63,9 @@ try {
       };
     },
     "data:video/webm;base64," +
-      readFileSync(".local/Watt-When.webm").toString("base64"),
+      readFileSync(process.env.DEMO_VIDEO || ".local/Watt-When.webm").toString(
+        "base64",
+      ),
   );
   writeFileSync(
     ".local/frames-final.png",

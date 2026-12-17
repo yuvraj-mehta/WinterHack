@@ -30,7 +30,7 @@ AWS target: Amplify → HTTP API → Lambda Web Adapter → private Lambda worke
 ```
 
 ## Sponsor technology
-The AWS SDK for JavaScript performs version-checked reads and writes with DynamoDB Local in the AWS demo. Amazon Corretto ran the local database during testing. SAM describes the cloud deployment. Nova Lite can extract an editable appliance draft when enabled. The default app uses local English and Hinglish geyser rules, manual entry and SQLite. Cloud deployment and live inference have not been verified.
+The AWS SDK for JavaScript performs version-checked reads and writes with DynamoDB Local in the AWS demo. Amazon Corretto ran the local database during testing. SAM describes the cloud deployment. The optional Bedrock adapter requests up to three editable drafts from Nova Lite. Its contract is tested locally with simulated tool responses. Live Bedrock and cloud deployment remain unverified. Development uses SQLite and can run the signed-in Codex CLI. Manual entry and simple English and Hinglish geyser rules work without model access.
 
 ## Key features
 - Compare preferred, coordinated, independent and saved demand over a morning or full day.
@@ -56,8 +56,11 @@ pnpm test:e2e
 node tests/admission.js
 node tests/drafts.js
 node tests/pilot.js
+node tests/recovery.js
+node tests/round.js
 pnpm build
 node infrastructure/build.js
+node tests/staging.js
 ```
 
 Browser tests use installed Chrome. For a disposable local AWS session with Docker running, start the database, wait for readiness, then run
@@ -69,6 +72,24 @@ TABLE=WattWhen DYNAMO_ENDPOINT=http://127.0.0.1:8000 AWS_ACCESS_KEY_ID=local AWS
 ```
 
 For paired browser runs, local rate-limit testing and video playback checks, see the [demo guide](docs/demo-script.md). Use a fresh browser context when changing stores. Only use dummy keys with this loopback endpoint.
+
+## Local Smart Planner with Codex
+
+Install the Codex CLI and sign in with `codex login`. Check your session with `pnpm model:setup`, then run `pnpm dev`. Set `WATT_CODEX_BIN` to the executable path if Codex is outside PATH. Restart the app after changing login or configuration.
+
+Select **Smart planner → Try Hinglish → Draft with AI**. The local service sends routine text to OpenAI through the signed-in CLI. This requires internet access and uses the account's allowance. Use synthetic inputs and keep the development server private. No AWS credentials are needed. To avoid sending prompts, select **Use simple rules** or start with `WATT_CODEX=0 pnpm dev`. The app defaults to rules if CLI login is unavailable. The Lambda worker uses its separate Bedrock path.
+
+Try “Run my geyser for 30 minutes by 7:30 am and washing machine for 60 minutes by 10 am.” Up to three clearly separated requests are extracted together. Geysers default to 2,000 W. Fill in the washer wattage and review all times before saving. A failed draft requires a retry or explicit manual review.
+
+Run `pnpm test:codex` against the running app to exercise five synthetic prompts in Chrome with live Codex inference. Run `node tests/codex-edge.js` separately for eight more live checks. Both use your signed-in allowance. Provider failures keep previous fields available for explicit review. Only operators have access to either model. Confirm wattages if the parser and model disagree.
+
+## Response rounds
+
+In a fresh 48-home scenario, open Overview and scroll to Resident responses. Each proposed change gets a 15-minute response window. To rehearse a missed cutoff, select **Close round & replan**. Silent residents retain preferred times, existing approvals stay fixed and new proposals require consent. Watch the gap above target based on saved decisions. Run `node tests/round.js` for mobile and desktop checks.
+
+## Participation and recovery
+
+Run `node tests/participation.js` to replay 20 seeds with 50 trials per seed at each per-offer acceptance probability. The simulation locks accepted times and keeps missed requests at preferred times. Other flexible homes may receive replacements. With 90% independent acceptance, saved schedules reached the reserve-adjusted target in 291 of 1,000 trials after one round and 978 after three. With 50% acceptance, just 187 reached it after three. These are synthetic assumptions. [The observer protocol](docs/resident-pilot.md) describes a separate human study that has not yet taken place.
 
 ## Demo
 1. Start on Overview. Use the building slider, then scroll down to compare Coordinated with Same advice and Saved choices.

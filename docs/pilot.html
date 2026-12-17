@@ -60,7 +60,9 @@
       Use the six-home scenario, with H1, H2 and H4 accepted. Offer Home 5 in a
       separate browser profile. Ask the participant to choose a time, explain
       the saved peak, reconsider and find opt-out. Let them decline. Avoid
-      coaching.
+      coaching. Finally time a manual appliance addition with fictional data.
+      Ask about willingness to shift and winter use. Skip any question on
+      request.
     </p>
     <p>
       Ask permission for anonymous notes. Explain that participation is
@@ -104,7 +106,36 @@
           <option>Other or unknown</option>
         </select></label
       >
+      <label
+        >Time to add a synthetic appliance in seconds (leave blank if
+        unfinished)
+        <input type="number" name="seconds" min="1" max="3600" step="1"
+      /></label>
+      <label
+        >Would shift by 15 to 30 minutes
+        <select name="shift" required>
+          <option value="">Choose</option>
+          <option>Yes</option>
+          <option>No</option>
+          <option>Depends</option>
+          <option>Skipped</option>
+        </select>
+      </label>
+      <label
+        >Would use in winter
+        <select name="winter" required>
+          <option value="">Choose</option>
+          <option>Yes</option>
+          <option>No</option>
+          <option>Unsure</option>
+          <option>Skipped</option>
+        </select>
+      </label>
       <fieldset>
+        <label
+          ><input name="added" type="checkbox" />Added an appliance
+          unaided</label
+        >
         <legend>Completed without help</legend>
         <label><input name="choiceTask" type="checkbox" />Made a choice</label
         ><label
@@ -140,7 +171,26 @@
         count("reconsider") +
         " reconsidered · " +
         count("exit") +
-        " found opt-out";
+        " found opt-out · " +
+        count("added") +
+        " added an appliance unaided · " +
+        rows.filter((r) => r.shift === "Yes").length +
+        " willing to shift · " +
+        rows.filter((r) => r.winter === "Yes").length +
+        " would use in winter";
+      const seconds = rows
+        .filter((r) => r.seconds)
+        .map((r) => Number(r.seconds))
+        .sort((a, b) => a - b);
+      if (seconds.length) {
+        const mid = Math.floor(seconds.length / 2);
+        byId("summary").textContent +=
+          " · Median add time " +
+          (seconds[mid] + seconds[seconds.length - 1 - mid]) / 2 +
+          " s (" +
+          seconds.length +
+          " timed)";
+      }
       byId("save").disabled = !n;
     }
     byId("notes").onsubmit = (e) => {

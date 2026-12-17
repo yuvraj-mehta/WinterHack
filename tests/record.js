@@ -115,6 +115,8 @@ try {
       "Forecast test",
       "Inside the society",
       "The saved plan",
+      "A missed reply",
+      "A new volunteer",
     ][n++];
     const file = ".local/scene-" + process.pid + "-" + n;
     execFileSync("say", [
@@ -165,7 +167,7 @@ try {
   });
   const result = await film.evaluate(() => window.finish());
   writeFileSync(
-    ".local/Watt-When.webm",
+    process.env.DEMO_VIDEO || ".local/Watt-When.webm",
     Buffer.from(result.split(",")[1], "base64"),
   );
   console.log(
