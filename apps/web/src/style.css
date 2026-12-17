@@ -603,3 +603,32 @@ fieldset {
     max-width: 80%;
   }
 }
+.apartments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(46px, 1fr));
+  background: #10234b;
+  padding: 14px;
+  gap: 7px;
+  border-radius: 15px;
+  max-height: 320px;
+  overflow: auto;
+}
+.apartments button {
+  font-size: 12px;
+  padding: 8px 0;
+  background: #294778;
+  color: #eff5ff;
+  border-radius: 5px;
+  transition: background 0.3s;
+}
+.apartments button[aria-pressed="true"] {
+  background: #ffcf74;
+  color: #132657;
+}
+.choices button {
+  display: block;
+  text-align: left;
+  color: #255ada;
+  margin: 8px 0;
+  font-size: 13px;
+}

@@ -30,12 +30,13 @@ AWS target: Amplify → HTTP API → Lambda Web Adapter → private Lambda worke
 ```
 
 ## Sponsor technology
-The AWS SDK for JavaScript performs version-checked reads and writes with DynamoDB Local in the AWS demo. Amazon Corretto ran the local database during testing. SAM describes the cloud deployment. Nova Lite can extract an editable appliance draft when enabled. The default app uses manual entry and SQLite. Cloud deployment and live inference have not been verified.
+The AWS SDK for JavaScript performs version-checked reads and writes with DynamoDB Local in the AWS demo. Amazon Corretto ran the local database during testing. SAM describes the cloud deployment. Nova Lite can extract an editable appliance draft when enabled. The default app uses local English and Hinglish geyser rules, manual entry and SQLite. Cloud deployment and live inference have not been verified.
 
 ## Key features
 - Compare preferred, coordinated, independent and saved demand over a morning or full day.
-- Test 6, 48 or 500 homes. Adjust participation, temperature and the net planning limit.
-- Switch between fictional residents, edit appliances, lock a choice and reconsider it.
+- Test 6, 48 or 500 homes. Adjust participation, temperature and capacity. The synthetic forecast reserves a margin below capacity.
+- Invite one simulated home into a separate browser session. Compare available times, cap a shift, opt out or reconsider.
+- Replay the building window by window, inspect 14 winter meter days and compare 240 participation trials.
 - Inspect energy totals, overload duration, unresolved requests and historical forecast error.
 
 ## Setup
@@ -68,11 +69,12 @@ Use a fresh browser context when changing stores. Only use dummy keys with this 
 
 ## Demo
 1. Start on Overview. Compare Coordinated with Same advice and Saved choices.
-2. Accept a geyser time and refresh to verify persistence. Inspect the storage provider under Impact.
+2. Try Smart planner with `Geyser 30 min 6:30 se 7:15 tak`. Check the editable draft, then cancel.
 3. In Simulator choose 6 homes, run the simulation and apply it. This starts a fresh scenario in your session.
 4. Look at Society. The peak should fall from 18 to 10 kW in the proposed schedule.
-5. Switch to Appliances. Select Homes 1, 2 and 3 in turn and keep 07:00 in each. The 12 kW warning must remain.
-6. Use Reset demo to return to 48 homes. See [recording and recovery notes](docs/demo-script.md).
+5. Accept the suggested times for H1, H2 and H4. Select H5 and create a link in Society. Open it in a separate browser profile. Accept 06:30. The saved peak drops from 12 to 10 kW. Refresh to verify persistence.
+6. Reapply the six-home scenario. Switch to Appliances. Select Homes 1, 2 and 3 in turn and keep 07:00 in each. The 12 kW warning must remain.
+7. Use Reset demo to return to 48 homes. See [recording and recovery notes](docs/demo-script.md).
 
 ## Screenshots
 [Mobile layout](docs/mobile.png)
@@ -86,7 +88,7 @@ A single recommendation can create a second peak. The scheduler checks all conti
 In the reference simulation, the preferred peak is 18 kW, independent suggestions produce 16 kW, and coordination yields 10 kW. All use 13.5 kWh between 06:00 and 07:30. This demonstrates redistribution only. We have no evidence of avoided outages, bill savings or actual adoption.
 
 ## Roadmap
-Evaluate opt-in household pilots with consent, measured capacity and calibrated uncertainty. Test repeat-day fairness and utility integration before proposing real deployments.
+Evaluate opt-in household pilots with consent, measured capacity and calibrated uncertainty. Test repeat-day fairness with real volunteers and evaluate utility integration before proposing real deployments.
 
 ## Team
 The four work areas are React product design, API and AWS, forecasting and interpretation, and scheduling and verification. Confirm individual contribution credits and registration details before submitting.

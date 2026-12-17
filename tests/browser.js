@@ -33,6 +33,29 @@ try {
     await p.getByText("18 kW", { exact: true }).first().waitFor();
     await click("Impact");
     await p.getByText("Independent winter backtest").waitFor();
+    await p.getByLabel("Replay day").fill("13");
+    await p.getByText(/2021-02-18/).waitFor();
+    await click("18°C");
+    const fits = async () =>
+      assert(
+        await p.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+    await fits();
+    await click("Society");
+    await click("Proposed");
+    await p.locator(".apartments button").nth(4).click();
+    await click("Compare times");
+    await p.locator(".choices").waitFor();
+    await fits();
+    await click("Edit Geyser");
+    await p.getByLabel(/Maximum shift/).fill("0");
+    await click("Save & plan");
+    await p.getByText("My schedule").waitFor();
+    await click("Accept");
+    await p.getByText("Accepted", { exact: true }).waitFor();
+    await fits();
     console.log(width, "passed");
   }
 } finally {

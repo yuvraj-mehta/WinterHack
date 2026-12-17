@@ -30,13 +30,19 @@ test("session boundaries, stale decisions, invalid input and reset", async () =>
     key: "1",
     config: { ...defaults, size: 6, limit: 10, participation: 100 },
   };
-  assert.equal((await call("plans", b, token)).status, 200);
+  const { plan } = await (await call("plans", b, token)).json();
   assert.equal((await (await call("plans", b, token)).json()).rev, 2);
   const outcomes = await Promise.all(
     [1, 2].map((i) =>
       call(
         "plans/2/decisions",
-        { rev: 2, key: "k" + i, id: "H" + i + "-0", action: "accept" },
+        {
+          rev: 2,
+          key: "k" + i,
+          id: "H" + i + "-0",
+          action: "accept",
+          start: plan.starts["H" + i + "-0"],
+        },
         token,
       ),
     ),
@@ -53,4 +59,81 @@ test("session boundaries, stale decisions, invalid input and reset", async () =>
       .config.size,
     48,
   );
+});
+test("guest scope, consent, retries, alternatives and revocation", async () => {
+  const { token, rev } = await (await call("demos", {})).json();
+  const { code } = await (
+    await call("invites", { home: "H2", rev }, token)
+  ).json();
+  const view = async () => (await call("state", undefined, code)).json();
+  const state = await view();
+  assert(state.jobs.every((j) => j.home === "H2"));
+  assert.deepEqual(
+    Object.keys(state.plan.starts).sort(),
+    state.jobs.map((j) => j.id).sort(),
+  );
+  for (const [path, b] of [
+    ["plans", {}],
+    ["demos/reset", {}],
+    ["invites", {}],
+    ["consent", { home: "H1", optIn: false, rev, key: "wrong" }],
+    ["plans/1/decisions", { rev, key: "denied", id: "H1-0", action: "keep" }],
+  ])
+    assert.equal((await call(path, b, code)).status, 403);
+  const id = "H2-0",
+    path = "plans/1/decisions";
+  assert.equal(
+    (
+      await call(
+        path,
+        { id, rev, key: "bad", action: "accept", start: 99 },
+        code,
+      )
+    ).status,
+    409,
+  );
+  const options = await (await call("alternatives", { id, rev }, code)).json();
+  const choice = options[1],
+    b = { id, rev, key: "saved", action: "choose", start: choice.start };
+  await call(path, b, code);
+  const saved = await (await call(path, b, code)).json();
+  assert.equal(saved.rev, 2);
+  assert.equal(saved.plan.metrics.confirmed.peak, choice.saved);
+  assert.equal(
+    (await call(path, { ...b, start: options[0].start }, code)).status,
+    409,
+  );
+  await call("consent", { key: "out", home: "H2", optIn: false, rev: 2 }, code);
+  const { geyser } = await import("../packages/fixtures/index.js");
+  const added = await (
+    await call(
+      "households/H2/appliances",
+      { job: geyser, key: "add", rev: 3 },
+      code,
+      "PUT",
+    )
+  ).json();
+  assert.equal(added.jobs.length, 4);
+  assert(added.jobs.every((j) => !j.participates && j.lock === null));
+  assert.equal(
+    (await call("demos/reset", { key: "reset", rev: 4 }, token)).status,
+    200,
+  );
+  assert.equal((await call("state", undefined, code)).status, 401);
+});
+test("disabled paid inference is refused", async () => {
+  const { token } = await (await call("demos", {})).json();
+  const r = await fetch(
+    (process.env.TEST_API || "http://127.0.0.1:4000") + "/api/v1/interpret",
+    {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+        "X-Demo-Key": "bad",
+      },
+      body: JSON.stringify({ text: "test" }),
+    },
+  );
+  assert.equal(r.status, 403);
 });

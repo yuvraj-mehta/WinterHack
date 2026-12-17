@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { evaluate } from "../services/intelligence/src/model.js";
+import { evaluate, predict } from "../services/intelligence/src/model.js";
 const records = new Map();
 for (const line of readFileSync(".local/mathura.csv", "utf8")
   .trim()
@@ -46,5 +46,22 @@ const days = dates.map((date) => {
   return day;
 });
 console.log(
-  JSON.stringify({ selected: selected.length, min, ...evaluate(days, 14) }),
+  JSON.stringify({
+    replay: dates
+      .map((date, i) =>
+        i < 34
+          ? null
+          : {
+              date,
+              actual: days[i].values,
+              predicted: predict(days.slice(0, i), days[i]),
+              daily: days[i - 1].values,
+              weekly: days[i - 7].values,
+            },
+      )
+      .slice(34),
+    selected: selected.length,
+    min,
+    ...evaluate(days, 14),
+  }),
 );

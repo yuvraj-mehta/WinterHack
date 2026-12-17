@@ -1,16 +1,34 @@
 # Demo and recovery
 
-Target a captioned one-minute walkthrough plus optional narration, staying below the [official three-minute limit](https://www.wemakedevs.org/aws/winter/rules). The operator owns Chrome and the recording. The API developer owns local database recovery. Use synthetic residents only.
+The local recording shows two separate Chrome profiles acting on synthetic homes. A scripted browser journey captures the running interface with captions and macOS Samantha narration. It uses the AWS SDK and DynamoDB Local. No cloud account or model invocation is required.
 
-| Approximate elapsed time | Narration and action |
+| Scene | What to show |
 | --- | --- |
-| 0–10 s | “On a winter morning, 48 homes share a power limit. Telling everyone to shift earlier can create another peak.” Compare preferred and independent choices. |
-| 10–20 s | “Watt When spreads the flexible loads around essential heat. One resident accepts an earlier run.” Show proposal, accept and switch to saved choices. |
-| 20–26 s | “The AWS SDK saves each revision in DynamoDB Local. Our meter backtest is separate from this simulation.” Open Impact. |
-| 26–37 s | “Six households need hot water by 7:30. In pairs they can finish using exactly the same energy.” Preview six homes, apply and inspect Society. |
-| 37–54 s | “Residents keep control. Watch what happens when three insist on seven.” Keep 07:00 for Homes 1, 2 and 3. |
-| 54–62 s | “The peak is still above the limit. We show the shortfall and keep their choices.” Return to Society. |
+| Winter rush | Six 2 kW geysers must finish by 07:30. Preferred, independent and proposed peaks are 18, 16 and 10 kW. |
+| A resident decides | H1, H2 and H4 agree to changes. Invite H5 in Society and open that private link in a separate profile. Never film the token. Compare the alternatives. |
+| Persistence | H5 accepts 06:30. Intentionally drop the successful response and retry. The host with polling paused tries to overwrite it. Show the 409, refreshed revision six and 10 kW saved projection. |
+| Refusal | Reapply the six-home scenario. H1, H2 and H3 keep seven. Saved peak remains 18 kW. Even the proposal hits 12 kW. |
+| Evidence | Under Impact, replay the separate Mathura backtest. Show the six-window society at 07:00 before and after coordination. |
+| Closing | Replay the four approvals. Finish on the saved projection. All outcomes are simulated. |
 
-The captioned WebM is a recorded sequence of real application screenshots. It has no audio. tests/record.js uses installed Chrome, the Vite frontend on port 5173 and a second DynamoDB-backed API on 4010. It creates a new sandbox each run.
+## Reproduce
 
-If Bedrock fails after five seconds, manually enter a 2 kW geyser, 30 minutes, earliest 06:00, preferred 07:00, deadline 07:30. For weather failure use the fixed 6°C scenario. If DynamoDB stops, restart the disposable database and create the local table again. If only SQLite is available, label the fallback accurately and use the AWS recording for database evidence. For a contaminated demo, Reset demo returns the session to the 48-home case. Verify the storage provider, browser layout, file playback and signed-out links before publication.
+Start the default app with pnpm dev. Start DynamoDB Local and initialize the table as described in the README. In another terminal run the following from the project root.
+
+```sh
+PORT=4010 TABLE=WattWhen AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local AWS_REGION=us-east-1 DYNAMO_ENDPOINT=http://127.0.0.1:8000 WEB_ORIGIN=http://127.0.0.1:5173 node services/api/src/server.js
+```
+
+Run `node tests/rehearse.js` for three repetitions per database. Run `node tests/record.js` on macOS with installed Chrome and the Samantha voice. The local output is `.local/Watt-When.webm`. The capture script checks full playback and reports decoded audio bytes. Playback checks do not substitute for human review of narration.
+
+## Recovery
+
+Use Reset demo for a fresh 48-home sandbox. Replacing a scenario invalidates resident links. For failed weather lookup keep 6°C. Use the local geyser example or manual fields if interpretation fails. On database loss recreate the disposable table and start a fresh session. SQLite supports the same decisions as a fallback. Label the provider honestly. Keep the verified DynamoDB recording available.
+
+Before submitting, time the final edit, verify audio and check public links in a signed-out browser against the [tour rules](https://www.wemakedevs.org/aws/winter/rules).
+
+## Local sign-off · 17 December 2026 IST
+
+Winter Hacks · Watt When revision two · product owner presents, frontend owner operates and API owner handles recovery. Role assignments are proposed. The official limit checked on 17 December is under three minutes. The 1920 × 1080 recording runs 117.6 seconds with about 62 seconds of headroom. The exact spoken lines and operator actions are in [the rehearsal](../tests/rehearse.js). The AWS SDK uses a local database. A lost response and paused synchronization are deliberately induced. The visible outcome is a saved projection in a simulator.
+
+Three paired local runs at approximately 23:08 IST completed on Chrome. DynamoDB Local took 9.59, 9.09 and 8.94 seconds. SQLite took 10.02, 8.86 and 8.74 seconds. These are automated interaction times excluding narration. Each run included reset, a weather outage, local text interpretation, stale state, lost response and cross-session updates. If a run fails, start a fresh context and use the previously verified recording for playback. Human presenter rehearsals and signed-out YouTube playback remain outstanding.

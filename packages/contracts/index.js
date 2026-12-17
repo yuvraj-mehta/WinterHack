@@ -26,7 +26,15 @@ const fields = {
 };
 export const schema = {
   type: "object",
-  properties: fields,
+  properties: {
+    ...fields,
+    maxShiftMinutes: {
+      type: "integer",
+      minimum: 0,
+      maximum: 1440,
+      multipleOf: 15,
+    },
+  },
   additionalProperties: false,
   required: Object.keys(fields),
 };

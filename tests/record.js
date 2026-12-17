@@ -1,130 +1,165 @@
 import { chromium } from "playwright-core";
-import { writeFileSync } from "node:fs";
-const browser = await chromium.launch({ channel: "chrome" });
+import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { run } from "./rehearse.js";
+const browser = await chromium.launch({
+  channel: "chrome",
+  args: ["--autoplay-policy=no-user-gesture-required"],
+});
 try {
-  const p = await browser.newPage({ viewport: { width: 1400, height: 1090 } });
-  p.setDefaultTimeout(6000);
   const film = await browser.newPage();
-  await film.evaluate(() => {
+  await film.evaluate(async () => {
     const canvas = document.createElement("canvas");
-    canvas.width = 1400;
-    canvas.height = 1180;
+    canvas.width = 1920;
+    canvas.height = 1080;
     const ctx = canvas.getContext("2d");
-    setInterval(() => {
-      ctx.fillStyle = "#142958";
-      ctx.fillRect(0, 1179, 1, 1);
-    }, 100);
-    const media = new MediaRecorder(canvas.captureStream(10), {
-      mimeType: "video/webm;codecs=vp9",
-      videoBitsPerSecond: 3500000,
+    const audio = new AudioContext(),
+      dest = audio.createMediaStreamDestination();
+    await audio.resume();
+    const stream = canvas.captureStream(10);
+    stream.addTrack(dest.stream.getAudioTracks()[0]);
+    const recorder = new MediaRecorder(stream, {
+      mimeType: "video/webm;codecs=vp9,opus",
+      videoBitsPerSecond: 3800000,
     });
     const chunks = [];
-    media.ondataavailable = (e) => chunks.push(e.data);
-    window.done = new Promise(
+    recorder.ondataavailable = (e) => chunks.push(e.data);
+    const done = new Promise(
       (resolve) =>
-        (media.onstop = () => {
+        (recorder.onstop = () => {
           const reader = new FileReader();
           reader.onload = () => resolve(reader.result);
           reader.readAsDataURL(new Blob(chunks, { type: "video/webm" }));
         }),
     );
-    window.frame = async ({ img, caption }) => {
-      const pic = new Image();
-      pic.src = "data:image/png;base64," + img;
-      await pic.decode();
-      ctx.drawImage(pic, 0, 0);
-      ctx.fillStyle = "#142958";
-      ctx.fillRect(0, 1090, 1400, 90);
-      ctx.fillStyle = "white";
-      ctx.textAlign = "center";
-      ctx.font = "bold 25px system-ui";
-      ctx.fillText(caption, 700, 1144, 1340);
-      if (media.state === "inactive") media.start();
-    };
     window.finish = () => {
-      media.stop();
-      return window.done;
+      recorder.stop();
+      return done;
+    };
+    window.draw = async ({ img, title, caption, voice }) => {
+      const pic = new Image();
+      pic.src = "data:image/jpeg;base64," + img;
+      await pic.decode();
+      ctx.fillStyle = "#112550";
+      ctx.fillRect(0, 0, 1920, 1080);
+      ctx.drawImage(pic, 520, 35);
+      ctx.fillStyle = "#9accff";
+      ctx.font = "bold 25px system-ui";
+      ctx.fillText("WATT WHEN   /   DEMO", 48, 112);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 42px system-ui";
+      ctx.fillText(title, 48, 237, 420);
+      ctx.font = "31px system-ui";
+      let y = 320,
+        line = "";
+      for (const word of caption.split(" ")) {
+        if (ctx.measureText(line + word).width > 418) {
+          ctx.fillText(line, 48, y);
+          y += 47;
+          line = "";
+        }
+        line += word + " ";
+      }
+      ctx.fillText(line, 48, y);
+      ctx.fillStyle = "#aacbff";
+      ctx.font = "24px system-ui";
+      ctx.fillText("Simulated homes · Delhi", 48, 936);
+      ctx.fillText("AWS SDK · DynamoDB Local", 48, 980);
+      if (recorder.state === "inactive") recorder.start();
+      if (voice) {
+        const node = audio.createBufferSource();
+        node.buffer = await audio.decodeAudioData(
+          Uint8Array.from(atob(voice), (x) => x.charCodeAt(0)).buffer,
+        );
+        node.connect(dest);
+        node.start();
+        return node.buffer.duration * 1000;
+      }
     };
   });
-  const snap = async (caption, ms = 4400) => {
-    await p.waitForTimeout(400);
-    const img = (await p.screenshot()).toString("base64");
-    await film.evaluate((args) => window.frame(args), { img, caption });
-    await p.waitForTimeout(ms);
-  };
-  await p.route("**/api/v1/**", (r) =>
-    r.continue({ url: r.request().url().replace(":5173/", ":4010/") }),
-  );
-  await p.goto("http://127.0.0.1:5173");
-  await p.getByText("My schedule").waitFor();
-  const click = (name) =>
-    p.getByRole("button", { name, exact: true }).first().click();
-  await snap(
-    "48 simulated homes in Delhi. A cold morning puts 7 AM demand above the society limit.",
-  );
-  await p.getByLabel("Compare schedule").selectOption("naive");
-  await snap("If everyone picks their own quietest slot, the peak gets worse.");
-  await p.getByLabel("Compare schedule").selectOption("proposed");
-  await snap(
-    "Watt When staggers flexible loads. Essential heating stays in place.",
-  );
-  await click("Accept");
-  await p.getByText("Accepted", { exact: true }).first().waitFor();
-  await p.getByLabel("Compare schedule").selectOption("confirmed");
-  await snap(
-    "Home 2 accepts a geyser slot. Saved choices are tracked separately from proposals.",
-  );
-  await click("Impact");
-  await p.getByText("DynamoDB Local", { exact: true }).waitFor();
-  await snap(
-    "AWS SDK for JavaScript saves a revision in DynamoDB Local. The backtest uses historical data.",
-    5600,
-  );
-  await click("Simulator");
-  await click("6 homes");
-  await click("Run simulation");
-  await p.getByText("Simulation preview").waitFor();
-  await snap(
-    "Zoom in on six 2 kW geysers. All six households want a 30-minute run at 7 AM.",
-  );
-  await click("Apply scenario");
-  await click("Society");
-  await snap(
-    "Staggering in pairs lowers the proposed peak from 18 to 10 kW. Total energy stays the same.",
-  );
-  await click("Overview");
-  for (const i of [1, 2, 3]) {
-    await p.getByLabel("Household").selectOption("H" + i);
-    await click("Keep 07:00");
-    await p.getByText("Kept", { exact: true }).waitFor();
-    await snap(
-      i === 3
-        ? "Three fixed requests exceed the limit. Watt When reports the overload and respects each choice."
-        : "Home " +
-            i +
-            " keeps its preferred time. Remaining recommendations adjust.",
-      i === 3 ? 6200 : 3000,
+  let n = 0;
+  await run(browser, async (p, caption, act) => {
+    const title = [
+      "07:00 rush",
+      "Second peak",
+      "The proposal",
+      "Three approvals",
+      "Home 5",
+      "Lost response",
+      "Conflict · 409",
+      "After refresh",
+      "Fresh scenario",
+      "Still over limit",
+      "Forecast test",
+      "Inside the society",
+      "The saved plan",
+    ][n++];
+    const file = ".local/scene-" + process.pid + "-" + n;
+    execFileSync("say", [
+      "-v",
+      "Samantha",
+      "-r",
+      "160",
+      "-o",
+      file + ".aiff",
+      caption,
+    ]);
+    execFileSync("afconvert", [
+      "-f",
+      "WAVE",
+      "-d",
+      "LEI16",
+      file + ".aiff",
+      file + ".wav",
+    ]);
+    const frame = async (voice) =>
+      film.evaluate((a) => window.draw(a), {
+        img: (await p.screenshot({ type: "jpeg", quality: 92 })).toString(
+          "base64",
+        ),
+        title,
+        caption,
+        voice,
+      });
+    const duration = await frame(
+      readFileSync(file + ".wav").toString("base64"),
     );
-  }
-  await click("Society");
-  await snap(
-    "The remaining peak is visible. This is decision support on simulated loads, with no device control.",
-    5100,
-  );
-  await p.screenshot({ path: ".local/final-scene.png" });
+    const end = Date.now() + duration + 550;
+    const action = (async () => {
+      await p.waitForTimeout(450);
+      await act?.();
+    })();
+    while (Date.now() < end) {
+      await frame();
+      await p.waitForTimeout(110);
+    }
+    await action;
+    console.log(title, duration);
+  });
   const result = await film.evaluate(() => window.finish());
   writeFileSync(
     ".local/Watt-When.webm",
     Buffer.from(result.split(",")[1], "base64"),
   );
-  const playback = await film.evaluate(async (src) => {
-    const v = document.createElement("video");
-    v.src = src;
-    v.muted = true;
-    await v.play();
-    return [v.videoWidth, v.videoHeight];
-  }, result);
-  console.log("Playback", playback);
+  console.log(
+    await film.evaluate(async (src) => {
+      const v = document.createElement("video");
+      v.src = src;
+      v.muted = true;
+      v.playbackRate = 4;
+      await v.play();
+      await new Promise((resolve, reject) => {
+        v.onended = resolve;
+        v.onerror = reject;
+      });
+      return [
+        v.videoWidth,
+        v.videoHeight,
+        v.currentTime,
+        v.webkitAudioDecodedByteCount,
+      ];
+    }, result),
+  );
 } finally {
   await browser.close();
 }

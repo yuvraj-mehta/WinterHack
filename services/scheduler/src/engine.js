@@ -1,4 +1,6 @@
 import { slot } from "../../../packages/contracts/index.js";
+const allowed = (j, s) =>
+  Math.abs(slot(j.preferredStart) - s) * 15 <= (j.maxShiftMinutes ?? 1440);
 function range(j, s) {
   return Array.from({ length: j.durationMinutes / 15 }, (_, i) => s + i);
 }
@@ -13,6 +15,7 @@ export function verify(base, jobs, starts, load, limit) {
     const s = starts[j.id];
     if (
       !Number.isInteger(s) ||
+      !allowed(j, s) ||
       s < slot(j.earliestStart) ||
       s + j.durationMinutes / 15 > slot(j.deadline) ||
       (j.lock != null && s !== j.lock) ||
@@ -25,8 +28,55 @@ export function verify(base, jobs, starts, load, limit) {
   if (rebuilt.some((v, i) => load[i] !== v)) throw Error("Load mismatch");
   return rebuilt.every((v) => v <= limit);
 }
-export function schedule({ base, jobs, config }) {
-  const limit = config.limit * 1000;
+export function schedule({ base, jobs, config, evaluation, compare }) {
+  const reserve = evaluation?.reserveWatts || 0,
+    limit = Math.max(0, config.limit * 1000 - reserve);
+  if (compare) {
+    const j = jobs.find((j) => j.id === compare);
+    const p = slot(j.preferredStart);
+    const options = base
+      .map((_, i) => i)
+      .filter(
+        (i) =>
+          allowed(j, i) &&
+          i >= slot(j.earliestStart) &&
+          i + j.durationMinutes / 15 <= slot(j.deadline),
+      )
+      .sort((a, b) => Math.abs(a - p) - Math.abs(b - p))
+      .slice(0, 3);
+    return options.map((start) => {
+      const plan = schedule({
+        base,
+        config,
+        evaluation,
+        jobs: jobs.map((a) =>
+          a.home !== j.home
+            ? a
+            : {
+                ...a,
+                debt: (a.debt || 0) + Math.abs(start - p),
+                ...(a === j ? { lock: start } : {}),
+              },
+        ),
+      });
+      return {
+        start,
+        peak: plan.metrics.proposed.peak,
+        saved: plan.metrics.confirmed.peak,
+        over: plan.metrics.proposed.overMinutes,
+        others: new Set(
+          jobs
+            .filter(
+              (a) =>
+                a.home !== j.home &&
+                a.lock == null &&
+                plan.starts[a.id] !== slot(a.preferredStart),
+            )
+            .map((a) => a.home),
+        ).size,
+      };
+    });
+  }
   const original = [...base],
     naive = [...base],
     confirmed = [...base],
@@ -55,7 +105,13 @@ export function schedule({ base, jobs, config }) {
         (_, i) => slot(j.earliestStart) + i,
       );
       const cost = (s) => Math.max(...range(j, s).map((i) => base[i]));
-      add(naive, j, starts.sort((a, b) => cost(a) - cost(b))[0]);
+      add(
+        naive,
+        j,
+        starts
+          .filter((s) => allowed(j, s))
+          .sort((a, b) => cost(a) - cost(b))[0],
+      );
     }
   }
   const slack = (j) =>
@@ -64,11 +120,11 @@ export function schedule({ base, jobs, config }) {
   pending.sort(
     (a, b) =>
       slack(a) - slack(b) ||
-      b.priority.localeCompare(a.priority) ||
+      a.priority.localeCompare(b.priority) ||
       (b.debt || 0) - (a.debt || 0) ||
       order(a) - order(b),
   );
-  function run(list) {
+  function run(list, near = false) {
     const load = [...fixed],
       starts = { ...locks },
       unresolved = [];
@@ -82,8 +138,11 @@ export function schedule({ base, jobs, config }) {
         s + j.durationMinutes / 15 <= slot(j.deadline);
         s++
       ) {
+        if (!allowed(j, s)) continue;
         const max = Math.max(...range(j, s).map((i) => load[i] + j.powerWatts));
-        const value = max * 100 + Math.abs(s - p);
+        const value = near
+          ? Math.abs(s - p) * 1e8 + max
+          : max * 100 + Math.abs(s - p);
         if (max <= limit && value < score) {
           best = s;
           score = value;
@@ -113,6 +172,101 @@ export function schedule({ base, jobs, config }) {
     )
       best = next;
   }
+  // Restore preferred times first, then shorten any remaining shifts.
+  function refine(result) {
+    const { load, starts } = result;
+    const distance = (j) => Math.abs(starts[j.id] - slot(j.preferredStart));
+    const moved = pending
+      .filter(distance)
+      .sort(
+        (a, b) =>
+          a.priority.localeCompare(b.priority) ||
+          (b.debt || 0) - (a.debt || 0) ||
+          distance(b) - distance(a),
+      );
+    for (const restore of [true, false])
+      for (const j of moved) {
+        const old = starts[j.id],
+          p = slot(j.preferredStart);
+        if (old === p) continue;
+        for (const i of range(j, old)) load[i] -= j.powerWatts;
+        for (let i = 0; i < (restore ? 1 : distance(j)); i++) {
+          const s = p + Math.sign(old - p) * i;
+          if (range(j, s).every((k) => load[k] + j.powerWatts <= limit)) {
+            starts[j.id] = s;
+            break;
+          }
+        }
+        add(load, j, starts[j.id]);
+      }
+    // Equal load shapes and windows can exchange slots without changing any curve.
+    const groups = new Map();
+    for (const j of pending) {
+      if (result.unresolved.includes(j.id)) continue;
+      const key = JSON.stringify([
+        j.powerWatts,
+        j.durationMinutes,
+        j.earliestStart,
+        j.deadline,
+        j.preferredStart,
+        j.maxShiftMinutes,
+      ]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(j);
+    }
+    for (const group of groups.values()) {
+      const rank = (a, b) =>
+        a.priority.localeCompare(b.priority) || (b.debt || 0) - (a.debt || 0);
+      if (!group.some((j) => rank(j, group[0]))) continue;
+      const slots = group
+        .slice()
+        .sort((a, b) => distance(a) - distance(b))
+        .map((j) => starts[j.id]);
+      group.sort(rank).forEach((j, i) => {
+        starts[j.id] = slots[i];
+      });
+    }
+    const minutes = jobs.map((j) => distance(j) * 15);
+    return {
+      ...result,
+      moved: minutes.filter(Boolean).length,
+      worst: Math.max(0, ...minutes),
+      shift: minutes.reduce((a, b) => a + b, 0),
+    };
+  }
+  const flatPeak = peak(best.load) / 1000;
+  const stable = {
+    load: [...confirmed],
+    starts: Object.fromEntries(
+      jobs.map((j) => [j.id, j.lock ?? slot(j.preferredStart)]),
+    ),
+    unresolved: [],
+  };
+  const violations = (a) => a.filter((w) => w > limit).length;
+  const choices = [best, run(pending, true)]
+    .map(refine)
+    .filter(
+      (x) =>
+        peak(x.load) <= peak(confirmed) &&
+        violations(x.load) <= violations(confirmed),
+    );
+  if (!choices.length || peak(confirmed) <= limit) {
+    stable.unresolved = pending
+      .filter((j) =>
+        range(j, stable.starts[j.id]).some((i) => confirmed[i] > limit),
+      )
+      .map((j) => j.id);
+    choices.push(refine(stable));
+  }
+  best = choices.sort(
+    (a, b) =>
+      violations(a.load) - violations(b.load) ||
+      Math.max(0, peak(a.load) - limit) - Math.max(0, peak(b.load) - limit) ||
+      a.unresolved.length - b.unresolved.length ||
+      a.moved - b.moved ||
+      a.worst - b.worst ||
+      a.shift - b.shift,
+  )[0];
   const feasible = verify(base, jobs, best.starts, best.load, limit);
   const curves = { original, naive, proposed: best.load, confirmed };
   const metrics = Object.fromEntries(
@@ -127,5 +281,14 @@ export function schedule({ base, jobs, config }) {
   );
   if (Object.values(metrics).some((m) => m.kWh !== metrics.original.kWh))
     throw Error("Energy mismatch");
-  return { ...best, curves, metrics, feasible, fixedOver: peak(fixed) > limit };
+  return {
+    ...best,
+    flatPeak,
+    target: limit / 1000,
+    reserve,
+    curves,
+    metrics,
+    feasible,
+    fixedOver: peak(fixed) > limit,
+  };
 }

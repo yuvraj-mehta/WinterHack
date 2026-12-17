@@ -8,19 +8,18 @@ export const names = {
 };
 export const fmt = (v) => Number(v.toFixed(1));
 export default function Chart({ state }) {
-  const [mode, set] = useState("proposed"),
+  const [mode, set] = useState(state.rev ? "confirmed" : "proposed"),
     [day, toggle] = useState(false),
     [cursor, hover] = useState(null);
   const {
-    config,
+    plan: { target },
     plan: { curves, metrics },
   } = state;
   const start = day ? 0 : 20,
     end = day ? 96 : 48;
   const top =
-    Math.ceil(
-      Math.max(config.limit, metrics.original.peak, metrics[mode].peak) / 4,
-    ) * 4;
+    Math.ceil(Math.max(target, metrics.original.peak, metrics[mode].peak) / 4) *
+    4;
   const X = (i) => 42 + ((i - start) * 610) / (end - start),
     Y = (v) => 206 - (180 * v) / top;
   const path = (key) =>
@@ -63,7 +62,7 @@ export default function Chart({ state }) {
             </option>
           ))}
         </select>
-        <span>Limit · {config.limit} kW</span>
+        <span>Limit · {target} kW</span>
       </div>
       <svg
         role="img"
@@ -132,7 +131,7 @@ export default function Chart({ state }) {
           </g>
         ))}
         <path
-          d={"M42 " + Y(config.limit) + "H652"}
+          d={"M42 " + Y(target) + "H652"}
           stroke="#8190aa"
           strokeWidth="1.6"
           strokeDasharray="6 5"

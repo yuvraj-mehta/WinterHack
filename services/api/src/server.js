@@ -21,7 +21,7 @@ api.use((req, res, next) => {
 const lambda = new LambdaClient({ maxAttempts: 1 });
 async function invoke(name, input) {
   const fn = process.env[name],
-    signal = AbortSignal.timeout(input.op === "interpret" ? 5000 : 8000);
+    signal = AbortSignal.timeout(input.op === "interpret" ? 5000 : 3200);
   if (fn) {
     const r = await lambda.send(
       new InvokeCommand({
@@ -51,14 +51,23 @@ const fresh = () => ({
   changes: {},
   locks: {},
   receipts: [],
+  consent: {},
+  epoch: randomBytes(16).toString("hex"),
 });
 function jobsFor(d) {
-  const jobs = profiles(d.config)
+  const original = profiles(d.config);
+  const jobs = original
     .filter((j) => d.changes[j.id] !== null)
     .map((j) => ({ ...j, ...d.changes[j.id] }));
   for (const [id, a] of Object.entries(d.changes))
     if (a && !jobs.some((j) => j.id === id))
-      jobs.push({ ...a, id, home: id.split("-")[0], participates: true });
+      jobs.push({
+        ...a,
+        id,
+        home: id.split("-")[0],
+        participates: original.find((j) => j.home === id.split("-")[0])
+          .participates,
+      });
   const debt = new Map();
   for (const j of jobs) {
     const lock = d.locks[j.id];
@@ -70,26 +79,50 @@ function jobsFor(d) {
   }
   return jobs.map((j) => ({
     ...j,
+    participates: d.consent?.[j.home] ?? j.participates,
     debt: debt.get(j.home) || 0,
     lock: d.locks[j.id]?.start ?? null,
     decision: d.locks[j.id]?.action,
   }));
 }
-async function compute(d) {
+async function compute(d, prior, home) {
   const jobs = jobsFor(d),
     config = d.config;
-  const forecast = await invoke("INTELLIGENCE", { op: "forecast", config });
-  const plan = await invoke("SCHEDULER", { jobs, config, base: forecast.base });
+  const forecast =
+    prior ?? (await invoke("INTELLIGENCE", { op: "forecast", config }));
+  const plan = await invoke("SCHEDULER", { jobs, config, ...forecast });
+  if (home) {
+    const ids = new Set(jobs.filter((j) => j.home === home).map((j) => j.id));
+    plan.starts = Object.fromEntries(
+      Object.entries(plan.starts).filter(([id]) => ids.has(id)),
+    );
+    plan.unresolved = plan.unresolved.filter((id) => ids.has(id));
+  }
+
   return {
     rev: d.rev,
     config,
-    jobs,
+    home,
+    jobs: home ? jobs.filter((j) => j.home === home) : jobs,
     forecast,
     plan,
     storage,
     compute: process.env.SCHEDULER ? "AWS Lambda" : "Local Node",
-    bedrock: process.env.AI_ENABLED === "1" || !!process.env.BEDROCK_MODEL,
+    bedrock: !home && enabled(),
   };
+}
+const enabled = () =>
+  process.env.AI_ENABLED === "1" &&
+  /^[a-f0-9]{64}$/.test(process.env.AI_KEY_HASH || "");
+async function reserveCall() {
+  const day = Math.floor(Date.now() / 86400000),
+    id = "quota-" + day,
+    old = await read(id);
+  if (old?.rev >= 20) return false;
+  return save(
+    { id, ttl: (day + 2) * 86400, rev: (old?.rev || 0) + 1 },
+    old?.rev,
+  );
 }
 app.disable("x-powered-by");
 app.use((req, res, next) => {
@@ -98,7 +131,7 @@ app.use((req, res, next) => {
     res.set({
       "Access-Control-Allow-Origin": process.env.WEB_ORIGIN,
       "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
-      "Access-Control-Allow-Headers": "Authorization,Content-Type",
+      "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Demo-Key",
     });
   }
   if (req.method === "OPTIONS") return res.sendStatus(204);
@@ -123,10 +156,78 @@ api.use(async (req, res, next) => {
   const token = req.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
   const d = token && (await read(hash(token)));
   if (!d || d.ttl < Date.now() / 1000) return res.sendStatus(401);
-  req.demo = d;
+  if (d.parent) {
+    const parent = await read(d.parent);
+    if (
+      !parent ||
+      parent.ttl < Date.now() / 1000 ||
+      d.epoch !== (parent.epoch || "legacy")
+    )
+      return res.sendStatus(401);
+    if (
+      ![
+        "/revision",
+        "/state",
+        "/interpret",
+        "/alternatives",
+        "/consent",
+        "/households/" + d.home + "/appliances",
+        "/plans/" + parent.rev + "/decisions",
+      ].includes(req.path) &&
+      !/^\/plans\/\d+\/decisions$/.test(req.path)
+    ) {
+      return res.sendStatus(403);
+    }
+    req.home = d.home;
+    req.demo = parent;
+  } else req.demo = d;
   next();
 });
-api.get("/state", async (req, res) => res.json(await compute(req.demo)));
+api.get("/revision", (req, res) => res.json({ rev: req.demo.rev }));
+api.post("/invites", async (req, res) => {
+  const home = req.body?.home,
+    d = req.demo;
+  if (req.body?.rev !== d.rev) return res.sendStatus(409);
+  if (!jobsFor(d).some((j) => j.home === home)) return res.sendStatus(400);
+  const code = randomBytes(32).toString("hex");
+  if (
+    !(await save({
+      id: hash(code),
+      rev: 1,
+      parent: d.id,
+      ttl: d.ttl,
+      epoch: d.epoch || "legacy",
+      home,
+    }))
+  )
+    throw Error();
+  res.json({ code });
+});
+api.post("/alternatives", async (req, res) => {
+  const jobs = jobsFor(req.demo),
+    job = jobs.find((j) => j.id === req.body?.id);
+  if (req.body?.rev !== req.demo.rev) return res.sendStatus(409);
+  if (
+    !job ||
+    (req.home && job.home !== req.home) ||
+    job.lock != null ||
+    !job.participates ||
+    job.flexibility === "essential"
+  )
+    return res.sendStatus(403);
+  const config = req.demo.config;
+  res.json(
+    await invoke("SCHEDULER", {
+      config,
+      jobs,
+      compare: job.id,
+      ...(await invoke("INTELLIGENCE", { op: "forecast", config })),
+    }),
+  );
+});
+api.get("/state", async (req, res) =>
+  res.json(await compute(req.demo, null, req.home)),
+);
 api.get("/society", async (req, res) => {
   const {
     config,
@@ -151,7 +252,17 @@ api.post("/interpret", async (req, res) => {
   if (typeof text !== "string" || text.length > 500 || !text.trim())
     return res.sendStatus(400);
   try {
-    res.json(await invoke("INTELLIGENCE", { op: "interpret", text }));
+    const paid = !!req.get("X-Demo-Key");
+    if (paid) {
+      if (
+        req.home ||
+        !enabled() ||
+        hash(req.get("X-Demo-Key")) !== process.env.AI_KEY_HASH
+      )
+        return res.sendStatus(403);
+      if (!(await reserveCall())) return res.sendStatus(429);
+    }
+    res.json(await invoke("INTELLIGENCE", { op: "interpret", text, paid }));
   } catch {
     res.json({ manual: true });
   }
@@ -166,7 +277,14 @@ async function mutate(req, res) {
     before = d.rev;
   if (typeof b.key !== "string" || !/^[-\w]{1,64}$/.test(b.key))
     return res.sendStatus(400);
-  if (d.receipts.includes(b.key)) return res.json(await compute(d));
+  const signature = hash(JSON.stringify([req.home, req.method, req.path, b]));
+  const receipt = d.receipts.find((x) => x.key === b.key);
+  if (receipt)
+    return receipt.signature === signature
+      ? res.json(await compute(d, null, req.home))
+      : res.sendStatus(409);
+  let prior;
+  const receipts = d.receipts;
   if (b.rev !== before) return res.sendStatus(409);
   if (req.path === "/demos/reset") Object.assign(d, fresh());
   else if (req.path === "/plans") {
@@ -175,9 +293,23 @@ async function mutate(req, res) {
   } else {
     const jobs = jobsFor(d),
       job = jobs.find((j) => j.id === b.id);
-    if (req.method === "PUT") {
+    if (
+      req.home &&
+      ((job && job.home !== req.home) ||
+        (req.path === "/consent" && b.home !== req.home))
+    )
+      return res.sendStatus(403);
+    if (req.path === "/consent") {
+      if (typeof b.optIn !== "boolean" || !jobs.some((j) => j.home === b.home))
+        return res.sendStatus(400);
+      d.consent ??= {};
+      d.consent[b.home] = b.optIn;
+      if (!b.optIn)
+        for (const j of jobs) if (j.home === b.home) delete d.locks[j.id];
+    } else if (req.method === "PUT") {
       if (
         !valid(b.job) ||
+        (b.id != null && !job) ||
         !/^H[1-9]\d{0,2}$/.test(req.params.id) ||
         Number(req.params.id.slice(1)) > d.config.size ||
         (job && job.home !== req.params.id) ||
@@ -192,7 +324,7 @@ async function mutate(req, res) {
       if (
         !job ||
         Number(req.params.id) !== before ||
-        !["accept", "keep", "unlock"].includes(b.action) ||
+        !["accept", "keep", "unlock", "choose"].includes(b.action) ||
         job.flexibility === "essential" ||
         !job.participates
       )
@@ -200,20 +332,31 @@ async function mutate(req, res) {
       if (b.action === "unlock") delete d.locks[b.id];
       else {
         if (job.lock != null) return res.sendStatus(409);
-        const { plan } = await compute(d);
-        if (b.action === "accept" && plan.unresolved.includes(b.id))
-          return res.sendStatus(422);
+        if (b.action === "accept") {
+          const { plan, forecast } = await compute(d);
+          prior = forecast;
+          if (b.start !== plan.starts[b.id]) return res.sendStatus(409);
+          if (b.action === "accept" && plan.unresolved.includes(b.id))
+            return res.sendStatus(422);
+        } else if (
+          b.action === "choose" &&
+          (!Number.isInteger(b.start) ||
+            b.start < slot(job.earliestStart) ||
+            b.start + job.durationMinutes / 15 > slot(job.deadline) ||
+            Math.abs(b.start - slot(job.preferredStart)) * 15 >
+              (job.maxShiftMinutes ?? 1440))
+        )
+          return res.sendStatus(400);
         d.locks[b.id] = {
           action: b.action,
-          start:
-            b.action === "keep" ? slot(job.preferredStart) : plan.starts[b.id],
+          start: b.action === "keep" ? slot(job.preferredStart) : b.start,
         };
       }
     }
   }
   d.rev++;
-  d.receipts = [...d.receipts.slice(-49), b.key];
-  const state = await compute(d);
+  d.receipts = [...receipts.slice(-49), { key: b.key, signature }];
+  const state = await compute(d, prior, req.home);
   if (!(await save(d, before))) return res.sendStatus(409);
   console.log(
     JSON.stringify({
@@ -225,14 +368,17 @@ async function mutate(req, res) {
   );
   res.json(state);
 }
-api.post(["/plans", "/demos/reset", "/plans/:id/decisions"], mutate);
+api.post(
+  ["/consent", "/plans", "/demos/reset", "/plans/:id/decisions"],
+  mutate,
+);
 api.put("/households/:id/appliances", mutate);
 app.use((err, req, res, next) => {
   res
     .status(err.status || 503)
     .json({ error: "Unable to complete request. Check services and retry." });
 });
-app.listen(
+export const server=app.listen(
   Number(process.env.PORT || 4000),
   process.env.AWS_LAMBDA_FUNCTION_NAME ? "0.0.0.0" : "127.0.0.1",
 );

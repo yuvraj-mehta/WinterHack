@@ -18,7 +18,9 @@ export function predict(history, target) {
   );
 }
 export function evaluate(days, count) {
-  let error = 0,
+  const residuals = [];
+  let daily = 0,
+    error = 0,
     weekly = 0,
     total = 0,
     peakError = 0;
@@ -29,12 +31,19 @@ export function evaluate(days, count) {
     peakError += Math.abs(peak(v) - peak(predicted)) * 15;
     v.forEach((n, i) => {
       total += n;
+      daily += Math.abs(n - days[k - 1].values[i]);
+      residuals.push(n - predicted[i]);
       error += Math.abs(n - predicted[i]);
       weekly += Math.abs(n - days[k - 7].values[i]);
     });
   }
   return {
     days: count,
+    dailyWape: (100 * daily) / total,
+    reserveWatts: Math.max(
+      0,
+      residuals.sort((a, b) => a - b)[Math.ceil(residuals.length * 0.9) - 1],
+    ),
     maeWatts: Math.round(error / (count * 96)),
     wape: (100 * error) / total,
     weeklyWape: (100 * weekly) / total,

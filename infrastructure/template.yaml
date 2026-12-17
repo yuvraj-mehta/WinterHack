@@ -1,15 +1,40 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Parameters:
+  PrivateKeyHash:
+    Type: String
+    Default: ''
+    NoEcho: true
+    AllowedPattern: '^([a-f0-9]{64})?$'
+  BudgetEmail:
+    Type: String
+    Default: ''
   Origin:
     Type: String
     AllowedPattern: 'https://[a-zA-Z0-9.-]+'
+Conditions:
+  PrivateInference: !And
+    - !Not [!Equals [!Ref PrivateKeyHash, '']]
+    - !Not [!Equals [!Ref BudgetEmail, '']]
+  MonitorSpend: !Not [!Equals [!Ref BudgetEmail, '']]
 Globals:
   Function:
     Runtime: nodejs24.x
     MemorySize: 512
     Timeout: 12
 Resources:
+  SpendAlert:
+    Type: AWS::Budgets::Budget
+    Condition: MonitorSpend
+    Properties:
+      Budget:
+        BudgetType: COST
+        BudgetLimit: {Amount: 5, Unit: USD}
+        TimeUnit: MONTHLY
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref BudgetEmail}
   Sessions:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -28,24 +53,27 @@ Resources:
   Scheduler:
     Type: AWS::Serverless::Function
     Properties:
+      ReservedConcurrentExecutions: 4
       CodeUri: dist/scheduler/
       Handler: index.schedule
   Intelligence:
     Type: AWS::Serverless::Function
     Properties:
+      ReservedConcurrentExecutions: 4
       CodeUri: dist/intelligence/
       Handler: index.handler
       Environment:
         Variables:
-          BEDROCK_MODEL: amazon.nova-lite-v1:0
+          BEDROCK_MODEL: !If [PrivateInference, 'amazon.nova-lite-v1:0', '']
       Policies:
         - Statement:
-            - Effect: Allow
+            - Effect: !If [PrivateInference, Allow, Deny]
               Action: bedrock:InvokeModel
               Resource: !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.nova-lite-v1:0'
   Api:
     Type: AWS::Serverless::Function
     Properties:
+      ReservedConcurrentExecutions: 4
       CodeUri: dist/api/
       Handler: run.sh
       Timeout: 25
@@ -59,7 +87,8 @@ Resources:
           WEB_ORIGIN: !Ref Origin
           SCHEDULER: !Ref Scheduler
           INTELLIGENCE: !Ref Intelligence
-          AI_ENABLED: '1'
+          AI_ENABLED: !If [PrivateInference, '1', '0']
+          AI_KEY_HASH: !Ref PrivateKeyHash
           TABLE: !Ref Sessions
       Policies:
         - Statement:

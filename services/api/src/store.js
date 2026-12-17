@@ -66,7 +66,7 @@ export async function save(item, previous) {
           .prepare("UPDATE demos SET data=?,rev=? WHERE id=? AND rev=?")
           .run(json, item.rev, item.id, previous)
       : db
-          .prepare("INSERT INTO demos VALUES(?,?,?,?)")
+          .prepare("INSERT OR IGNORE INTO demos VALUES(?,?,?,?)")
           .run(item.id, item.rev, json, item.ttl)
   ).changes;
 }

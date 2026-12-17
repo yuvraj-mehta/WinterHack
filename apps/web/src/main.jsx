@@ -21,19 +21,32 @@ import {
   Snowflake,
   Plug,
 } from "lucide-react";
+import { Windows, Replay } from "./Insights.jsx";
 import Sky from "./Sky.jsx";
 import Chart, { fmt, names } from "./Chart.jsx";
 import { geyser } from "../../../packages/fixtures/index.js";
-import { schema, clock, valid } from "../../../packages/contracts/index.js";
+import {
+  slot,
+  schema,
+  clock,
+  valid,
+} from "../../../packages/contracts/index.js";
 import history from "./history.json";
 import "./style.css";
 const tabs = ["Overview", "Appliances", "Society", "Simulator", "Impact"];
-async function request(path, body, method = body ? "POST" : "GET") {
+const fragment = location.hash.slice(1);
+if (/^resident=[a-f0-9]{64}$/.test(fragment)) {
+  sessionStorage.resident = fragment.slice(9);
+  window.history.replaceState(null, "", location.pathname);
+}
+const token = () => sessionStorage.resident || localStorage.wattToken;
+async function request(path, body, method = body ? "POST" : "GET", key) {
   const r = await fetch((import.meta.env.VITE_API || "") + "/api/v1/" + path, {
     method,
     headers: {
       "Content-Type": "application/json",
-      Authorization: "Bearer " + localStorage.wattToken,
+      Authorization: "Bearer " + token(),
+      ...(key ? { "X-Demo-Key": key } : {}),
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(18000),
@@ -44,7 +57,9 @@ async function request(path, body, method = body ? "POST" : "GET") {
   return data;
 }
 function App() {
-  const [s, state] = useState(null),
+  const [link, invite] = useState(""),
+    [options, compare] = useState(null),
+    [s, state] = useState(null),
     [page, show] = useState(0),
     [home, select] = useState("H2"),
     [busy, wait] = useState(false),
@@ -54,6 +69,52 @@ function App() {
     [config, change] = useState({}),
     [preview, see] = useState(null),
     [weather, report] = useState("");
+  function reload(data) {
+    state(data);
+    select(
+      (old) =>
+        data.home || (Number(old.slice(1)) <= data.config.size ? old : "H2"),
+    );
+    setEdit(null);
+    say("");
+    compare(null);
+    see(null);
+    change(data.config);
+    invite("");
+    report("");
+    show((i) => (i === 5 ? 1 : i));
+  }
+  useEffect(() => {
+    if (!s || busy) return;
+    let live = true,
+      checking = false;
+    const timer = setInterval(async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      try {
+        if ((await request("revision")).rev !== s.rev) {
+          const data = await request("state");
+          if (live) {
+            reload(data);
+            notify("Plan updated by another session. Review the latest times.");
+          }
+        }
+      } catch (e) {
+        if (live)
+          notify(
+            e.message === "401"
+              ? "Session expired. Reload to reconnect."
+              : "Sync paused. Retrying…",
+          );
+      } finally {
+        checking = false;
+      }
+    }, 3000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [s, busy]);
   async function perform(fn) {
     if (busy) return;
     wait(true);
@@ -64,11 +125,17 @@ function App() {
       if (e.message === "409") {
         notify("This plan changed. Review the latest schedule.");
         try {
-          state(await request("state"));
+          reload(await request("state"));
         } catch {
           notify("Please reload to reconnect.");
         }
       } else if (e.message === "401") {
+        if (sessionStorage.resident) {
+          notify(
+            "Invitation expired or scenario replaced. Open a fresh invitation.",
+          );
+          return;
+        }
         delete localStorage.wattToken;
         location.reload();
       } else
@@ -81,14 +148,15 @@ function App() {
   }
   useEffect(() => {
     perform(async () => {
-      const data = localStorage.wattToken
+      const data = token()
         ? await request("state")
         : await request("demos", {});
-      state(data);
-      change(data.config);
+      reload(data);
     });
   }, []);
   function go(i) {
+    compare(null);
+    invite("");
     show(i);
     notify("");
     setEdit(null);
@@ -99,12 +167,15 @@ function App() {
   }
   function mutate(path, body = {}, method = "POST") {
     return perform(async () => {
-      const data = await request(
-        path,
-        { ...body, rev: s.rev, key: crypto.randomUUID() },
-        method,
-      );
-      state(data);
+      const payload = { ...body, rev: s.rev, key: crypto.randomUUID() };
+      let data;
+      try {
+        data = await request(path, payload, method);
+      } catch (e) {
+        if (Number(e.message) && Number(e.message) < 500) throw e;
+        data = await request(path, payload, method);
+      }
+      reload(data);
       if (method === "PUT") show(1);
       setEdit(null);
       say("");
@@ -152,6 +223,21 @@ function App() {
           <Plus /> Add appliance
         </button>
       </div>
+      <p>
+        {home} · {mine[0]?.participates ? "Participating" : "Opted out"} ·{" "}
+        <button
+          className="link"
+          onClick={() => {
+            if (
+              !mine[0]?.participates ||
+              confirm("Opt out and return this home to preferred times?")
+            )
+              mutate("consent", { home, optIn: !mine[0]?.participates });
+          }}
+        >
+          {mine[0]?.participates ? "Opt out" : "Opt in"}
+        </button>
+      </p>
       {mine.map((j) => {
         const Icon =
           {
@@ -164,7 +250,7 @@ function App() {
           fixed = essential || !j.participates;
         const start = plan.starts[j.id];
         const decide = (action) =>
-          mutate("plans/" + s.rev + "/decisions", { action, id: j.id });
+          mutate("plans/" + s.rev + "/decisions", { action, id: j.id, start });
         return (
           <article key={j.id}>
             <div
@@ -206,6 +292,14 @@ function App() {
                             : "Suggested"}
                 </em>
               </div>
+              {start !== slot(j.preferredStart) && (
+                <p>
+                  From {j.preferredStart} ·{" "}
+                  {Math.abs(start - slot(j.preferredStart)) * 15} min{" "}
+                  {start < slot(j.preferredStart) ? "earlier" : "later"} ·{" "}
+                  {j.powerWatts / 1000} kW shifted
+                </p>
+              )}
               {page === 1 && (
                 <p>
                   Preferred {j.preferredStart} ·{" "}
@@ -222,6 +316,21 @@ function App() {
                     <button onClick={() => decide("unlock")}>Reconsider</button>
                   ) : (
                     <>
+                      <button
+                        onClick={() =>
+                          perform(async () =>
+                            compare({
+                              id: j.id,
+                              rows: await request("alternatives", {
+                                id: j.id,
+                                rev: s.rev,
+                              }),
+                            }),
+                          )
+                        }
+                      >
+                        Compare times
+                      </button>
                       {!missing && (
                         <button
                           className="blue"
@@ -235,6 +344,32 @@ function App() {
                       </button>
                     </>
                   )}
+                </div>
+              )}
+              {options?.id === j.id && (
+                <div className="choices">
+                  <p>
+                    Choose to lock a time. Each row shows saved peak, then the
+                    new proposal and other homes asked to move.
+                  </p>
+                  {options.rows.map((r) => (
+                    <button
+                      key={r.start}
+                      onClick={() =>
+                        mutate("plans/" + s.rev + "/decisions", {
+                          id: j.id,
+                          start: r.start,
+                          action:
+                            r.start === slot(j.preferredStart)
+                              ? "keep"
+                              : "choose",
+                        })
+                      }
+                    >
+                      <b>{clock(r.start)}</b> · {fmt(r.saved)} → {fmt(r.peak)}{" "}
+                      kW · {r.others} homes · {r.over} min over
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -262,6 +397,7 @@ function App() {
                 SlidersHorizontal,
                 ChartNoAxesColumn,
               ][i];
+              if (s.home && i === 3) return null;
               return (
                 <button
                   key={t}
@@ -276,20 +412,24 @@ function App() {
           </nav>
           <label className="house">
             <span>{home}</span>
-            <select
-              aria-label="Household"
-              value={home}
-              onChange={(e) => {
-                select(e.target.value);
-                go(page === 5 ? 1 : page);
-              }}
-            >
-              {Array.from({ length: c.size }, (_, i) => (
-                <option key={i} value={"H" + (i + 1)}>
-                  Home {i + 1}
-                </option>
-              ))}
-            </select>
+            {!s.home ? (
+              <select
+                aria-label="Household"
+                value={home}
+                onChange={(e) => {
+                  select(e.target.value);
+                  go(page === 5 ? 1 : page);
+                }}
+              >
+                {Array.from({ length: c.size }, (_, i) => (
+                  <option key={i} value={"H" + (i + 1)}>
+                    Home {i + 1}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <b>Resident</b>
+            )}
           </label>
         </div>
       </header>
@@ -317,7 +457,7 @@ function App() {
               {plan.fixedOver
                 ? "Fixed demand exceeds the limit."
                 : "Some requests could not fit."}{" "}
-              The proposal still exceeds {c.limit} kW. Your decisions are
+              The proposal still exceeds {plan.target} kW. Your decisions are
               preserved.
             </p>
           )}
@@ -328,24 +468,18 @@ function App() {
                 <div className="eyebrow">
                   <Snowflake /> WINTER MORNING <span>•</span> {c.temperature}°C
                 </div>
-                <h2>
-                  {metrics.original.overMinutes
-                    ? "A busy morning ahead"
-                    : "A quieter morning ahead"}
-                </h2>
+                <h2>Saved peak · {fmt(metrics.confirmed.peak)} kW</h2>
                 <p>
-                  Preferred demand peaks at{" "}
-                  <b>{fmt(metrics.original.peak)} kW</b> around{" "}
-                  {clock(
-                    plan.curves.original.indexOf(
-                      Math.max(...plan.curves.original),
-                    ),
-                  )}{" "}
-                  IST. <br />
-                  The proposed peak is <b>{fmt(metrics.proposed.peak)} kW</b>.
+                  {metrics.confirmed.overMinutes} min over {plan.target} kW ·
+                  Undecided runs stay at preferred times.
+                  <br />
+                  If all agree, the peak is{" "}
+                  <b>{fmt(metrics.proposed.peak)} kW</b> · {plan.moved} runs
+                  shifted.
                 </p>
-                <button onClick={() => go(3)}>
-                  Explore simulator <ChevronRight />
+                <button onClick={() => go(s.home ? 1 : 3)}>
+                  {s.home ? "Review my routine" : "Explore simulator"}{" "}
+                  <ChevronRight />
                 </button>
               </div>
             </div>
@@ -356,8 +490,8 @@ function App() {
                 <Chart state={s} />
                 <button className="note" onClick={() => go(2)}>
                   <ShieldCheck />
-                  {chosen} saved choices · projected peak{" "}
-                  {fmt(metrics.confirmed.peak)} kW <ChevronRight />
+                  {chosen} {s.home ? "home" : "society"} choices · {s.storage} ·
+                  revision {s.rev} <ChevronRight />
                 </button>
               </div>
               {list}
@@ -384,13 +518,56 @@ function App() {
                   Energy in every plan<b>{fmt(metrics.original.kWh)} kWh</b>
                 </div>
                 <p>
-                  Daily simulated totals. All limits include the operator’s
-                  reserve.
+                  {c.limit} kW capacity · {plan.reserve} W synthetic reserve ·{" "}
+                  {plan.target} kW target.
                 </p>
               </section>
             </div>
           )}
-          {page === 2 && (
+          {page === 2 && !s.home && (
+            <>
+              <section className="panel mt-5">
+                <h2>Invite {home}</h2>
+                <p>
+                  Operator view · This private link lets one household manage
+                  its routines until the scenario changes or expires. Use a
+                  separate browser.
+                </p>
+                <button
+                  className="link"
+                  onClick={() =>
+                    perform(async () =>
+                      invite(
+                        location.origin +
+                          location.pathname +
+                          "#resident=" +
+                          (await request("invites", { home, rev: s.rev })).code,
+                      ),
+                    )
+                  }
+                >
+                  Create resident link
+                </button>
+                {link && (
+                  <input
+                    aria-label="Resident link"
+                    readOnly
+                    style={{ width: "100%" }}
+                    value={link}
+                    onFocus={(e) => e.target.select()}
+                  />
+                )}
+              </section>
+              <Windows
+                state={s}
+                choose={(h) => {
+                  select(h);
+                  go(1);
+                }}
+              />
+            </>
+          )}
+          {page === 2 && !s.home && (
             <section className="panel mt-5">
               <h2>Household timeline</h2>
               <p>
@@ -425,6 +602,7 @@ function App() {
               </div>
             </section>
           )}
+          {page === 4 && <Replay />}
           {page === 4 && (
             <div className="gridmain mt-5">
               <section className="panel">
@@ -461,8 +639,11 @@ function App() {
                   Computation: s.compute,
                   Storage: s.storage,
                   Revision: s.rev,
-                  Bedrock: s.bedrock ? "Configured" : "Manual entry",
-                  Unresolved: plan.unresolved.length,
+                  Bedrock: s.bedrock ? "Configured" : "Local rules",
+                  "Placement failures (visible)": plan.unresolved.length,
+                  "Proposed overload": metrics.proposed.overMinutes + " min",
+                  "Worst shift": plan.worst + " min",
+                  "Peak-first baseline": fmt(plan.flatPeak) + " kW",
                   "Total time shifted": plan.shift + " min",
                 }).map(([k, v]) => (
                   <div className="datum" key={k}>
@@ -611,13 +792,13 @@ function App() {
               <p>
                 {s.bedrock
                   ? "Enter a routine for Bedrock to interpret. Verify every field before saving."
-                  : "Manual mode · Bedrock is not connected. Enter your routine below."}
+                  : "Local rules · Try the example or Geyser 30 min 6:30 se 7:15 tak. Verify all fields."}
               </p>
-              {s.bedrock && (
+              {
                 <>
                   <textarea
                     maxLength={500}
-                    placeholder="I need my geyser for 30 min between 6 and 7:30 AM"
+                    placeholder="Geyser 30 min between 06:30 and 07:15"
                     value={text}
                     onChange={(e) => say(e.target.value)}
                   />
@@ -625,7 +806,16 @@ function App() {
                     className="link"
                     onClick={() =>
                       perform(async () => {
-                        const r = await request("interpret", { text });
+                        const r = await request(
+                          "interpret",
+                          { text },
+                          "POST",
+                          s.bedrock
+                            ? prompt(
+                                "Private demo key for Bedrock. Leave empty for local rules.",
+                              )
+                            : null,
+                        );
                         if (r.draft) setEdit({ ...edit, ...r.draft });
                         else
                           notify(
@@ -637,11 +827,12 @@ function App() {
                     Fill from text
                   </button>
                 </>
-              )}
+              }
               <div className="inputs">
                 {Object.entries(schema.properties).map(([k, r]) => (
                   <label key={k}>
                     {{
+                      maxShiftMinutes: "Maximum shift (min, optional)",
                       powerWatts: "Power (W)",
                       durationMinutes: "Duration (minutes)",
                       earliestStart: "Earliest start",
@@ -649,7 +840,7 @@ function App() {
                     }[k] || k}
                     {r.enum ? (
                       <select
-                        value={edit[k]}
+                        value={edit[k] ?? ""}
                         onChange={(e) => input(k, e.target.value)}
                       >
                         {r.enum.map((x) => (
@@ -660,9 +851,16 @@ function App() {
                       <input
                         type={r.pattern ? "time" : "number"}
                         step={r.pattern ? 900 : r.multipleOf || 1}
-                        value={edit[k]}
+                        value={edit[k] ?? ""}
                         onChange={(e) =>
-                          input(k, r.pattern ? e.target.value : +e.target.value)
+                          input(
+                            k,
+                            r.pattern
+                              ? e.target.value
+                              : e.target.value === ""
+                                ? undefined
+                                : +e.target.value,
+                          )
                         }
                       />
                     )}
@@ -671,7 +869,9 @@ function App() {
               </div>
               {!valid(
                 Object.fromEntries(
-                  Object.keys(geyser).map((k) => [k, edit[k]]),
+                  Object.keys(schema.properties)
+                    .filter((k) => edit[k] != null)
+                    .map((k) => [k, edit[k]]),
                 ),
               ) && (
                 <p role="alert">
@@ -680,6 +880,8 @@ function App() {
                 </p>
               )}
               <p>
+                {!mine[0]?.participates &&
+                  "This home is opted out. Saving keeps preferred times. Opt in from My schedule. "}
                 Saving recalculates suggestions and clears this appliance’s
                 previous choice.
               </p>
@@ -689,13 +891,17 @@ function App() {
                   disabled={
                     !valid(
                       Object.fromEntries(
-                        Object.keys(geyser).map((k) => [k, edit[k]]),
+                        Object.keys(schema.properties)
+                          .filter((k) => edit[k] != null)
+                          .map((k) => [k, edit[k]]),
                       ),
                     )
                   }
                   onClick={async () => {
                     const job = Object.fromEntries(
-                      Object.keys(geyser).map((k) => [k, edit[k]]),
+                      Object.keys(schema.properties)
+                        .filter((k) => edit[k] != null)
+                        .map((k) => [k, edit[k]]),
                     );
                     await mutate(
                       "households/" + home + "/appliances",
@@ -712,19 +918,21 @@ function App() {
           )}
         </fieldset>
         <footer>
-          Simulation only · No appliances controlled
-          <button
-            onClick={() => {
-              if (
-                confirm(
-                  "Restore the original demo and clear this session’s changes?",
+          Simulation only · No appliances controlled{" "}
+          {!s.home && (
+            <button
+              onClick={() => {
+                if (
+                  confirm(
+                    "Restore the original demo and clear this session’s changes?",
+                  )
                 )
-              )
-                mutate("demos/reset");
-            }}
-          >
-            <RotateCcw /> Reset demo
-          </button>
+                  mutate("demos/reset");
+              }}
+            >
+              <RotateCcw /> Reset demo
+            </button>
+          )}
         </footer>
       </main>
     </>

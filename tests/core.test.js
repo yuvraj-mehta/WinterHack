@@ -63,3 +63,93 @@ test("no Bedrock and blank model results never authorize a decision", async () =
     { manual: true },
   );
 });
+test("slack, maximum displacement and seven-day burden", () => {
+  const c = { ...defaults, limit: 100 };
+  assert.equal(
+    schedule({ config: c, jobs: profiles(c), ...forecast(c) }).shift,
+    0,
+  );
+  const jobs = profiles(config);
+  jobs.forEach((j) => (j.maxShiftMinutes = 0));
+  const p = schedule({ jobs, base, config });
+  assert.equal(p.shift, 0);
+  assert(!p.feasible);
+  const debt = jobs.map(() => 0);
+  for (let i = 0; i < 7; i++) {
+    jobs.forEach((j, k) => {
+      j.debt = debt[k];
+      j.maxShiftMinutes = 60;
+    });
+    const next = schedule({ jobs, base, config });
+    assert(next.feasible);
+    jobs.forEach((j, k) => (debt[k] += Math.abs(28 - next.starts[j.id])));
+  }
+  assert.equal(Math.max(...debt) * 15, 240);
+});
+test("local parser, malformed extraction, model timeout and weather failure", async (t) => {
+  const { handler } = await import("../services/intelligence/src/handler.js");
+  for (const text of [
+    "Geyser 30 min between 06:30 and 07:15",
+    "geyser 30 min 6:30 se 7:15 tak",
+  ])
+    assert.equal(
+      (await handler({ op: "interpret", text })).draft.preferredStart,
+      "06:45",
+    );
+  process.env.BEDROCK_MODEL = "mock";
+  try {
+    for (const send of [
+      async () => ({
+        output: {
+          message: {
+            content: [{ toolUse: { name: "draft", input: { lock: 25 } } }],
+          },
+        },
+      }),
+      async () => {
+        throw Error("Timeout");
+      },
+    ]) {
+      assert.deepEqual(
+        await handler(
+          { op: "interpret", text: "test", paid: true },
+          { testClient: { send } },
+        ),
+        { manual: true },
+      );
+    }
+  } finally {
+    delete process.env.BEDROCK_MODEL;
+  }
+  t.mock.method(globalThis, "fetch", async () => {
+    throw Error("Offline");
+  });
+  await assert.rejects(handler({ op: "weather" }), /Offline/);
+});
+test("1,626 scenarios never increase peak, overload duration or disturb already feasible routines", () => {
+  let count = 0;
+  for (const size of [6, 48])
+    for (const seed of size === 6
+      ? [17]
+      : Array.from({ length: 20 }, (_, i) => i)) {
+      const c = { ...defaults, size, seed };
+      const f = forecast(c);
+      for (const participation of [0, 20, 40, 60, 80, 100])
+        for (const limit of size === 6
+          ? [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20]
+          : [25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100]) {
+          const scenario = { ...c, participation, limit };
+          const p = schedule({
+            config: scenario,
+            jobs: profiles(scenario),
+            ...f,
+          });
+          const { original, proposed } = p.metrics;
+          assert(proposed.peak <= original.peak);
+          assert(proposed.overMinutes <= original.overMinutes);
+          if (!original.overMinutes) assert.equal(p.shift, 0);
+          count++;
+        }
+    }
+  assert.equal(count, 1626);
+});
