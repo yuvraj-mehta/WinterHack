@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Parameters:
+  Origin:
+    Type: String
+    AllowedPattern: 'https://[a-zA-Z0-9.-]+'
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    MemorySize: 512
+    Timeout: 12
+Resources:
+  Sessions:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: id, AttributeType: S}
+      KeySchema:
+        - {AttributeName: id, KeyType: HASH}
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+  Http:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 3
+  Scheduler:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: dist/scheduler/
+      Handler: index.schedule
+  Intelligence:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: dist/intelligence/
+      Handler: index.handler
+      Environment:
+        Variables:
+          BEDROCK_MODEL: amazon.nova-lite-v1:0
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.nova-lite-v1:0'
+  Api:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: dist/api/
+      Handler: run.sh
+      Timeout: 25
+      Layers:
+        - !Sub 'arn:aws:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerX86:30'
+      Environment:
+        Variables:
+          AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
+          AWS_LWA_READINESS_CHECK_PATH: /health
+          PORT: '8080'
+          WEB_ORIGIN: !Ref Origin
+          SCHEDULER: !Ref Scheduler
+          INTELLIGENCE: !Ref Intelligence
+          AI_ENABLED: '1'
+          TABLE: !Ref Sessions
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Sessions.Arn
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: [!GetAtt Scheduler.Arn, !GetAtt Intelligence.Arn]
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Http
+            Path: /{proxy+}
+            Method: ANY
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${Http}.execute-api.${AWS::Region}.amazonaws.com'
