@@ -12,12 +12,16 @@ for (const required of [
   "PrivateInference: !And",
   "AI_ENABLED: !If [PrivateInference",
   "AWS::Budgets::Budget",
+  "AWS::CloudWatch::Dashboard",
+  "AWS::SNS::Topic",
   "dynamodb:PutItem",
   "lambda:InvokeFunction",
   "TimeToLiveSpecification",
 ])
   assert(template.includes(required), required);
 assert.equal(template.match(/ReservedConcurrentExecutions: 4/g)?.length, 3);
+assert.equal(template.match(/AWS::CloudWatch::Alarm/g)?.length, 7);
+assert.equal(template.match(/RetentionInDays: 7/g)?.length, 3);
 accessSync(new URL("dist/api/run.sh", root), constants.X_OK);
 const bundle = readFileSync(
   new URL("dist/intelligence/index.mjs", root),

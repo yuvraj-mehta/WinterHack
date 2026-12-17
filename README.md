@@ -29,6 +29,10 @@ React → Express API ──→ Intelligence → synthetic forecast / Open-Meteo
 AWS target: Amplify → HTTP API → Lambda Web Adapter → private Lambda workers
 ```
 
+## AWS preparation
+
+Follow the [staging checklist](docs/staging.md) for local packaging, the offline readiness check, account verification, observability and rollback. No command in the checklist deploys the project.
+
 ## Sponsor technology
 The AWS SDK for JavaScript performs version-checked reads and writes with DynamoDB Local in the AWS demo. Amazon Corretto ran the local database during testing. SAM describes the cloud deployment. The optional Bedrock adapter requests up to three editable drafts from Nova Lite. Its contract is tested locally with simulated tool responses. Live Bedrock and cloud deployment remain unverified. Development uses SQLite and can run the signed-in Codex CLI. Manual entry and simple English and Hinglish geyser rules work without model access.
 
